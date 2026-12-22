@@ -2,7 +2,7 @@
 
 A web app that takes messy property CSVs (several sources, inconsistent spellings, placeholder values, duplicate houses), cleans them with explicit rules, and produces one golden record per house. Cases the rules cannot settle go to a human review queue, where an AI (Gemini or Grok through LangChain) suggests an answer the human accepts or overrides. Every change is audited, imports can be rolled back, and a scorecard measures the cleaner against known truth.
 
-Live: https://data-trust.onrender.com (filled at deploy)
+Live: https://data-trust.onrender.com (Render free tier: the first visit after idle can take up to a minute)
 
 Stack: FastAPI, Jinja2 and htmx, Postgres, LangChain, LangGraph, LangSmith. Repo: github.com/Rishabh-792/newwestern-data-trust
 
