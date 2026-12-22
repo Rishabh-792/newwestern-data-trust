@@ -6,7 +6,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel, Field, create_model, field_validator
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,11 @@ class Suggestion(BaseModel):
     evidence: list[str] = []
     confidence: Literal["low", "medium", "high"]
 
+    @field_validator("explanation", mode="before")
+    @classmethod
+    def _trunc(cls, v):
+        return v[:200] if isinstance(v, str) else v
+
 
 @dataclass
 class CityFix:  # Task 5 imports this
@@ -56,7 +61,7 @@ def get_structured_model(provider: str, schema: type[BaseModel]):
     from langchain.chat_models import init_chat_model
 
     spec = PROVIDERS[provider]
-    kw = {"max_tokens": 400, "temperature": 0, **spec.init_kwargs}
+    kw = {"max_tokens": 400, "temperature": 0, "timeout": 20, "max_retries": 1, **spec.init_kwargs}
     if provider == "huggingface":
         kw["api_key"] = os.environ["HF_TOKEN"]
     return init_chat_model(spec.model, **kw).with_structured_output(schema, include_raw=True)
@@ -88,22 +93,34 @@ def budget_ok(pool) -> bool:
     return (row["count"] if row else 0) < limit
 
 
-def spend(pool) -> None:
+def spend(pool) -> bool:
+    """Atomically take one call from today's budget; False when over budget."""
+    limit = int(os.environ.get("AI_DAILY_CALL_BUDGET", "300"))
     with pool.connection() as conn:
-        conn.execute(
+        row = conn.execute(
             "INSERT INTO ai_calls (day, count) VALUES (current_date, 1) "
-            "ON CONFLICT (day) DO UPDATE SET count = ai_calls.count + 1")
+            "ON CONFLICT (day) DO UPDATE SET count = ai_calls.count + 1 "
+            "WHERE ai_calls.count < %s RETURNING count", (limit,)).fetchone()
+    return row is not None
 
 
 def suggest(provider: str, item: dict, examples: list[dict], pool=None) -> Suggestion | None:
-    # ponytail: check-then-spend is not atomic; may overshoot budget by concurrency (<=3)
     if pool is not None:
-        if not budget_ok(pool):
-            return None
-        spend(pool)
+        try:
+            if not spend(pool):
+                return None
+        except Exception:
+            return None  # broken budget = exhausted
     user = json.dumps({"task": "Suggest a resolution for this review item.", "item": item,
                        "past_decisions": examples}, default=str)
-    return _call(provider, Suggestion, user)
+    s = _call(provider, Suggestion, user)
+    if s is not None and s.action == "pick_value":
+        for c in item.get("candidates", []):  # write the candidate's own value, never the model's string
+            if s.value is not None and _eq(s.value, c["value"]):
+                s.value = c["value"]
+                s.candidate_source = s.candidate_source or c.get("source")
+                break
+    return s
 
 
 def _eq(a, b) -> bool:
@@ -125,8 +142,14 @@ def verify(item: dict, s: Suggestion) -> bool:
 
 def ai_city_fn(provider: str) -> Callable[[list[str], list[str]], dict[str, CityFix]]:
     def run(unresolved: list[str], known: list[str]) -> dict[str, CityFix]:
-        if not unresolved:
+        if not unresolved or not known:
             return {}
+        try:
+            return _fix_cities(provider, unresolved, known)
+        except Exception:
+            return {}
+
+    def _fix_cities(provider, unresolved, known):
         Fix = create_model("Fix", input=(str, ...), city=(Literal[tuple(known)] | None, None),
                            confidence=(Literal["low", "medium", "high"], "low"),
                            reason=(str, ""))
