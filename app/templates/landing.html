@@ -17,7 +17,8 @@
   {% if sm %}
   <p class="lede">The latest import had <strong>{{ sm.rows }}</strong> rows. They became <strong>{{ s.houses }}</strong> distinct houses
     ({{ sm.problems.duplicate_rows.before }} duplicate rows merged, {{ s.quarantined }} quarantined).
-    <a href="/queue"><strong>{{ s.open_items }} open</strong> decisions in the review queue</a>.</p>
+    <a href="/queue"><strong>{{ s.open_items }} open</strong> decisions in the review queue</a>.
+    AI unsure: {{ s.ai_unsure }}.</p>
   {% else %}
   <p class="lede">No active import. Upload a file below or reset the demo. <a href="/queue">{{ s.open_items }} open decisions</a>.</p>
   {% endif %}
@@ -101,16 +102,24 @@
   </table>
 </section>
 
+{% macro provider_select() %}
+    <label>AI provider
+      <select name="provider">{% for p in providers %}
+        <option value="{{ p }}"{% if p == provider %} selected{% endif %}>{{ "No AI" if p == "none" else p }}</option>{% endfor %}
+      </select></label>
+{% endmacro %}
 <section class="grid2">
   <form method="post" action="/import" enctype="multipart/form-data">
     <h2>Upload a file</h2>
     <label>CSV with address, city, state, list_price and source columns, up to 5 MB
       <input type="file" name="file" accept=".csv,text/csv" required></label>
+    {{ provider_select() }}
     <button>Import</button>
   </form>
   <form method="post" action="/reset">
     <h2>Start over</h2>
     <p class="meta">Deletes every import and decision, then imports the seed file again.</p>
+    {{ provider_select() }}
     <button class="secondary">Reset demo</button>
   </form>
 </section>

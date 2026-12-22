@@ -1,15 +1,20 @@
 import csv
 from contextlib import asynccontextmanager
 from datetime import date
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from app import persist
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.store.postgres import PostgresStore
+
+from app import ai, persist
+from app import review_graph as rg
 from app.db import get_pool, init_db
 from app.reader import ImportProblem
 from app.scorecard import row_key, score_against_truth
@@ -22,14 +27,46 @@ with open(HERE.parent / "data" / "properties.csv", encoding="utf-8-sig") as f:
     TRUTH = list(csv.DictReader(f))
 
 
+# ponytail: provider per item in process memory; after a restart unfinished threads use the default provider
+PROVIDER: dict[int, str] = {}
+
+
+def default_provider() -> str:
+    return (ai.available_providers() or ["none"])[0]
+
+
+def provider_choice(request: Request, choice: str | None = None) -> str:
+    """Form choice, else the cookie, else the default; anything unkeyed or unknown is ignored."""
+    ok = ai.available_providers() + ["none"]
+    return next((p for p in (choice, request.cookies.get("provider")) if p in ok), default_provider())
+
+
+def _suggest(provider, item, examples, pool):
+    return None if provider == "none" else ai.suggest(provider, item, examples, pool)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.pool = get_pool()
-    init_db(app.state.pool)
-    if persist.landing_stats(app.state.pool)["houses"] == 0:  # first boot: seed pre-imported
-        persist.reset_demo(app.state.pool)
+    p = app.state.pool = get_pool()
+    init_db(p)
+    saver, store = PostgresSaver(p), PostgresStore(p)  # the one shared pool (autocommit, dict_row, no prepare)
+    saver.setup()
+    store.setup()
+    app.state.store = store
+    app.state.load, app.state.decide = partial(persist.get_item, p), partial(persist.decide, p)
+    app.state.graph = rg.build_graph(
+        saver, store, lambda i: PROVIDER.get(i) or default_provider(), p, load_item=app.state.load,
+        save_suggestion=partial(persist.save_suggestion, p), decide_fn=app.state.decide, suggest_fn=_suggest)
+    if persist.landing_stats(p)["houses"] == 0:  # first boot: seed pre-imported; threads start when cards poll
+        persist.reset_demo(p)
     yield
-    app.state.pool.close()
+    p.close()
+
+
+def review_open(provider: str) -> None:
+    ids = persist.item_ids(pool())
+    PROVIDER.update(dict.fromkeys(ids, provider))
+    rg.start_pending(graph(), ids, app.state.load)
 
 
 class UploadLimit:
@@ -79,6 +116,20 @@ def pool():
     return app.state.pool
 
 
+def graph():
+    return app.state.graph
+
+
+def with_thread(it: dict) -> dict:
+    """Adds the review thread's timeline, cited memory and whether the AI is still working: an open item whose
+    thread is not yet waiting for a human (not started, running, or cut off). Polling the card starts it."""
+    st = graph().get_state(rg.config(it))
+    it["steps"], it["examples"] = st.values.get("steps", []), st.values.get("examples", [])
+    waiting = st.next in (("human",), ("apply",)) or (st.values and not st.next)
+    it["thinking"] = it["status"] == "open" and not waiting
+    return it
+
+
 def _back(url: str) -> RedirectResponse:
     return RedirectResponse(url, status_code=303)
 
@@ -106,7 +157,15 @@ def landing(request: Request, error: str | None = None, status: int = 200):
     src = s["sources"]
     worst = max(src, key=lambda k: src[k]["fixed_share"] + src[k]["rejected_share"], default=None)
     return templates.TemplateResponse(request, "landing.html", {
-        "s": s, "worst": worst, "card": scorecard(), "error": error}, status_code=status)
+        "s": s, "worst": worst, "card": scorecard(), "error": error,
+        "providers": ai.available_providers() + ["none"], "provider": provider_choice(request)}, status_code=status)
+
+
+def _remember_provider(resp, provider: str, background: BackgroundTasks):
+    """Remembers the provider and starts review threads for the open items after the response is sent."""
+    resp.set_cookie("provider", provider, max_age=365 * 86400, httponly=True, samesite="lax")
+    background.add_task(review_open, provider)
+    return resp
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -115,37 +174,54 @@ def index(request: Request):
 
 
 @app.post("/import")
-def upload(request: Request, file: UploadFile):
+def upload(request: Request, file: UploadFile, background: BackgroundTasks, provider: str | None = Form(None)):
     data = file.file.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD:
         return landing(request, TOO_BIG, 400)
+    p = provider_choice(request, provider)
     try:
-        persist.import_file(pool(), file.filename or "upload.csv", data, date.today())
+        persist.import_file(pool(), file.filename or "upload.csv", data, date.today(),
+                            ai.ai_city_fn(p) if p != "none" else None)
     except ImportProblem as e:
         return landing(request, str(e), 400)
-    return _back("/")
+    return _remember_provider(_back("/"), p, background)
 
 
 @app.get("/queue", response_class=HTMLResponse)
 def queue(request: Request):
-    # ponytail: one query per item; a joined reader if queues ever reach hundreds
-    items = [persist.get_item(pool(), i) for i in persist.item_ids(pool())]
+    # ponytail: a few queries per item (item + thread state); a joined reader if queues ever reach hundreds
+    items = [with_thread(persist.get_item(pool(), i)) for i in persist.item_ids(pool())]
     houses = [(h, list(g)) for h, g in groupby(items, key=lambda it: it["house_id"])]
     return templates.TemplateResponse(request, "queue.html", {"houses": houses})
 
 
-def _card(request: Request, item_id: int, error: str | None = None, status: int = 200):
+def _card(request: Request, item_id: int, error: str | None = None, status: int = 200,
+          background: BackgroundTasks | None = None):
     it = persist.get_item(pool(), item_id)
     if it is None:
         return Response("No such review item.", status_code=404)
-    return templates.TemplateResponse(request, "_item.html", {"it": it, "error": error}, status_code=status)
+    it = with_thread(it)
+    if background is not None and it["thinking"]:  # start it lazily, or continue one a crash or redeploy cut off
+        # ponytail: an item whose thread always fails keeps polling and retrying every 2s; add a retry cap if seen
+        background.add_task(rg.start_pending, graph(), [item_id], app.state.load)  # no-op while it runs
+    page = background is not None and "HX-Request" not in request.headers
+    return templates.TemplateResponse(request, "item.html" if page else "_item.html",
+                                      {"it": it, "error": error}, status_code=status)
+
+
+@app.get("/items/{item_id}", response_class=HTMLResponse)
+def item(request: Request, item_id: int, background: BackgroundTasks):
+    """The card (htmx polls it while the AI is thinking), or a full page for links from cited decisions."""
+    return _card(request, item_id, background=background)
 
 
 @app.post("/items/{item_id}/decide")
 def decide(request: Request, item_id: int, action: str = Form(), value: str | None = Form(None)):
     hx = "HX-Request" in request.headers
-    try:
-        persist.decide(pool(), item_id, action, value or None)  # Task 9b swaps in the review graph here
+    if persist.get_item(pool(), item_id) is None:
+        return Response("No such review item.", status_code=404)
+    try:  # resumes the item's review thread; decide() directly when no thread waits for a human
+        rg.resume_review(graph(), item_id, action, value or None, app.state.load, app.state.decide)
     except ValueError as e:  # bad edit value or action: show it on the card, never a 500
         return _card(request, item_id, str(e), 200 if hx else 400)  # htmx only swaps 2xx
     return _card(request, item_id) if hx else _back("/queue")
@@ -165,7 +241,7 @@ def house(request: Request, house_id: str):
     events = persist.house_history(pool(), house_id)
     if g is None and not events:
         return Response("No such house.", status_code=404)
-    items = [persist.get_item(pool(), i) for i in persist.item_ids(pool(), house_id)]
+    items = [with_thread(persist.get_item(pool(), i)) for i in persist.item_ids(pool(), house_id)]
     return templates.TemplateResponse(request, "house.html", {
         "house_id": house_id, "g": g, "events": events, "items": items})
 
@@ -177,9 +253,14 @@ def export():
 
 
 @app.post("/reset")
-def reset():
-    persist.reset_demo(pool())
-    return _back("/")
+def reset(request: Request, background: BackgroundTasks, provider: str | None = Form(None)):
+    p = provider_choice(request, provider)
+    persist.reset_demo(pool(), ai_city=ai.ai_city_fn(p) if p != "none" else None)
+    PROVIDER.clear()  # item ids restart
+    store = app.state.store  # memory cites item ids, which restart: forget it with the decisions
+    for m in store.search(("decisions",), limit=10_000):  # ponytail: one delete per memory; fine at demo scale
+        store.delete(m.namespace, m.key)
+    return _remember_provider(_back("/"), p, background)
 
 
 @app.post("/batches/{batch_id}/rollback")
