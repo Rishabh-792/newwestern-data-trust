@@ -7,12 +7,13 @@ labels, ~30% cloned-attribute distinct houses sharing a raw `id`), then distorti
 
 score_run(result, key) classifies every distortion (row, field) into exactly one bucket:
   fixed_right : the pipeline's value for that row/field equals the truth (a "fixed" FieldIssue whose value_to
-                == truth; a date that parses to the truth; an address whose normalized address_key equals the truth's
-                (case/space, Av/Str, #2); or, for a street typo, the row landed in the same house as its clean siblings).
+                == truth; a date that parses to the truth; for an address, correctness = correct house assignment (the row is in
+                the same house as its clean sibling rows, so case/Av/Str/#2/typo are all judged by that, never by
+                our own address_key); for a date, the resolved house listed_date equals the truth).
   fixed_wrong : the pipeline changed it to something that is not the truth (wrong FieldIssue value_to; a date
                 parsed to a different date; a street change that merged the row into a different house).
   flagged     : not fixed, but the row/field carries a rejected/suspicious FieldIssue, is in a zip/date_batch
-                review seed, or (streets) is in a near_dup seed. Eval runs answer no review items: pending = flagged.
+                review seed (date_batch rows are always flagged), or (addresses) is in a near_dup seed. Eval runs answer no review items: pending = flagged.
   let_through : left wrong with nothing raised (incl. a street/city typo that split the house off silently).
 weighted_error = 2*fixed_wrong + flagged (a wrong auto-fix costs twice a flag).
 City typos also report how many canonical_city (difflib) alone resolves: the baseline an AI fallback is
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import combinations
 
-from app.normalize import address_key, canonical_city, parse_date, parse_number
+from app.normalize import canonical_city, parse_number
 from app.pipeline import KNOWN_CITIES
 
 COLUMNS = ["record_id", "id", "address", "city", "state", "zip", "property_type", "beds", "baths", "sqft",
@@ -145,7 +146,7 @@ def generate(seed: int, n_houses: int = 40) -> tuple[list[dict], AnswerKey]:
     houses, id_of = _houses(rng, n_houses)
     rows, row_house, dist = [], [], []
     for h, t in enumerate(houses):
-        for src in rng.sample(SOURCES, rng.randrange(2, 5)):
+        for n, src in enumerate(rng.sample(SOURCES, rng.randrange(2, 5))):  # copy 0 keeps address+city clean: a reference
             r = {**t, "record_id": f"R{len(rows) + 1:04d}", "id": f"P{id_of[h] + 1:03d}", "source": src}
             idx = len(rows)
 
@@ -153,7 +154,8 @@ def generate(seed: int, n_houses: int = 40) -> tuple[list[dict], AnswerKey]:
                 dist.append(Distortion(idx, field, family, family in HELD_OUT, raw))
                 r[field] = raw
 
-            if rng.random() < .35:  # city
+            city_hit = n and rng.random() < .35  # one house-identity distortion per row, never on copy 0
+            if city_hit:  # city
                 c = t["city"]
                 opts = [("case_ws", rng.choice([c.upper(), c.lower(), f" {c}  "])),
                         ("typo_edit12", _typo(rng, c))] + [("city_alias", a) for a in ALIASES.get(c, [])]
@@ -161,7 +163,7 @@ def generate(seed: int, n_houses: int = 40) -> tuple[list[dict], AnswerKey]:
             if rng.random() < .3:  # zip
                 z = t["zip"]
                 hit("zip", "zip_format", z[1:] if z[0] == "0" and rng.random() < .6 else f"{z}-{rng.randrange(1000, 9999)}")
-            if rng.random() < .3:  # address
+            if n and not city_hit and rng.random() < .3:  # address
                 hit("address", *rng.choice(_address_variant(rng, t["address"])))
             if rng.random() < .15:  # price
                 hit("list_price", *rng.choice([("seed_placeholder", rng.choice(["12", "1200", "9999999"])),
@@ -207,31 +209,35 @@ def score_run(result, key: AnswerKey) -> dict:
         elif s.kind == "near_dup":
             seed_rows["address"].update(x for x in (p["row_a"], p["row_b"]) if x is not None)
     rh = result.row_house
+    golden = {h.house_id: h.values for h in result.houses}
     dirty = {d.row for d in key.distortions if d.field in ("address", "city")}  # keys may differ legitimately
     members = defaultdict(list)  # true house -> rows
     for i, t in enumerate(key.row_house):
         members[t].append(i)
-    pred = {t: Counter(rh[i] for i in rs if i in rh and i not in dirty).most_common(1) or
-            Counter(rh[i] for i in rs if i in rh).most_common(1) for t, rs in members.items()}
-    pred = {t: p[0][0] for t, p in pred.items() if p}
     owners = defaultdict(set)  # predicted house -> true houses it holds
     for i, h in rh.items():
         owners[h].add(key.row_house[i])
 
+    def reference(d: Distortion):
+        """Predicted house of the clean sibling rows; with no clean sibling, any house holding another sibling."""
+        sibs = [i for i in members[key.row_house[d.row]] if i != d.row and i in rh]
+        clean = Counter(rh[i] for i in sibs if i not in dirty)
+        return {clean.most_common(1)[0][0]} if clean else {rh[i] for i in sibs}
+
     def classify(d: Distortion) -> str:
         t = key.truth[key.row_house[d.row]][d.field]
         fixes = [i for i in by_row[(d.row, d.field)] if i.kind == "fixed"]
-        if d.field == "address":
-            if address_key(d.raw) == address_key(t):  # same normalized key as the truth: dedupe sees one address
-                return "fixed_right"
-            ph = rh.get(d.row)
-            if ph is not None and ph == pred.get(key.row_house[d.row]):
+        ph = rh.get(d.row)
+        if d.field == "address":  # correct = assigned to the house of its true siblings
+            if ph is not None and ph in reference(d):
                 return "fixed_right"
             if d.row in seed_rows["address"]:
                 return "flagged"
             return "fixed_wrong" if ph is not None and owners[ph] - {key.row_house[d.row]} else "let_through"
         if d.field == "listed_date":
-            got, _ = parse_date(d.raw, result.date_order)
+            if d.row in seed_rows["listed_date"]:
+                return "flagged"
+            got = golden.get(ph, {}).get("listed_date")
             if got is not None:
                 return "fixed_right" if _eq(d.field, got, t) else "fixed_wrong"
         elif fixes:

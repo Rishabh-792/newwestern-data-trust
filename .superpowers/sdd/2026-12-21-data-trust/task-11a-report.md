@@ -23,3 +23,24 @@ unseen_format is all fixed_right (the existing parsers already accept `Nov 17 20
 - TDD: I wrote the implementation and tests in one pass, so no separate RED run was captured (honest deviation). The
   first test run exposed my own scoring ambiguity (case_ws let_through from sibling typos), fixed in the classifier, not the rules.
 - Tests: `tests/test_corruptor.py tests/test_scorecard.py tests/test_pipeline_seed.py` 30 passed; full suite result below in commit.
+
+## Fix round 1 (scoring honesty)
+Changes (app/corruptor.py, tests/test_corruptor.py only):
+- Address correctness = house assignment for every address family (case_ws, Av/Str/#2, typos): the row's predicted house must equal the house of
+  its clean sibling rows; another true house's rows in it -> fixed_wrong; split/dropped -> let_through; near_dup seed -> flagged. address_key is no longer used as an oracle.
+- Dates scored from pipeline output (resolved house listed_date vs truth; a row in a date_batch seed -> flagged), no re-parsing of the raw string.
+- Generator: copy 0 of every house has clean address+city (a reference), and a row gets at most one of city/address distortion (avoids compound-row confounding
+  that falsely made seen case_ws rows "let through" when sibling typos split the house). This changes the random stream, so counts differ from round 0.
+- Tests: seen families assert fixed_right > 0 and fixed_wrong == 0; generator shape (2-4 copies, 20-40% clones, distinct clone address keys, row zip starting with 0);
+  hand-built score_run tests for every bucket (wrong house, split, dropped, near_dup seed, wrong value_to, rejected/suspicious, zip seed, dates, date_batch seed).
+
+RED (new tests written first): `2 failed, 15 passed` -> FAILED test_address_scored_by_house_assignment, FAILED test_dates_scored_from_pipeline_output.
+GREEN: `tests/test_corruptor.py` 17 passed; full suite 97 passed.
+
+New numbers (R/W/F/L): 
+| seed | seen n | seen R/W/F/L | held n | held R/W/F/L | dedupe P/R | city typos difflib |
+|---|---|---|---|---|---|---|
+| 1 | 86 | 70/0/16/0 | 57 | 48/0/7/2 | 1.00/0.96 | 9/11 |
+| 2 | 112 | 92/0/20/0 | 35 | 29/0/5/1 | 1.00/0.98 | 5/5 |
+| 3 | 85 | 60/0/25/0 | 55 | 42/0/7/6 | 1.00/0.88 | 10/14 |
+Note: held-out typo counts are lower mainly because copy 0 is now protected and typos/city share the one-per-row slot; the unscored-by-oracle address numbers did not worsen for unseen_format (all fixed_right by real house assignment).

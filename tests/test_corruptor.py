@@ -1,9 +1,13 @@
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
-from app.corruptor import COLUMNS, HELD_OUT, SEEN, generate, score_run
-from app.pipeline import run
+from app.corruptor import COLUMNS, HELD_OUT, SEEN, AnswerKey, Distortion, generate, score_run
+from app.normalize import address_key
+from app.pipeline import ReviewSeed, run
+from app.resolve import HouseResult
+from app.validate import FieldIssue
 from app.scorecard import _same
 
 TODAY = date(2026, 12, 21)
@@ -31,7 +35,7 @@ def test_answer_key_covers_every_distortion(seed):
     for d in key.distortions:
         assert d.held_out == (d.family in HELD_OUT)
         assert rows[d.row][d.field] == d.raw != key.truth[key.row_house[d.row]][d.field]
-    assert any(t["zip"].startswith("0") for t in key.truth.values())
+    assert any(r["zip"].startswith("0") for r in rows)
     # cloned houses: distinct addresses, colliding raw ids
     ids = {}
     for r, h in zip(rows, key.row_house):
@@ -44,6 +48,7 @@ def test_rules_fix_seen_families(seed):
     fam = scored(seed)[2]["families"]
     for f in ("case_ws", "city_alias", "zip_format", "mixed_dates"):
         assert fam[f]["n"] > 0 and fam[f]["let_through"] == 0, (f, fam[f])
+        assert fam[f]["fixed_right"] > 0 and fam[f]["fixed_wrong"] == 0, (f, fam[f])
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -60,3 +65,67 @@ def test_same_compares_zip_and_city_as_strings():
     assert _same("zip", "02134", "02134")
     assert not _same("zip", 2134.0, "02134")
     assert _same("list_price", 147000.0, "147000")
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_generator_shape(seed):
+    rows, key = generate(seed)
+    copies = [key.row_house.count(h) for h in key.truth]
+    assert all(2 <= c <= 4 for c in copies)
+    base_of = {}
+    for h, t in key.truth.items():
+        base_of.setdefault(tuple(v for k, v in t.items() if k != "address"), []).append(h)
+    clones = sum(len(g) - 1 for g in base_of.values())
+    assert 0.2 <= clones / len(key.truth) <= 0.4
+    for g in base_of.values():
+        keys = [address_key(key.truth[h]["address"]) for h in g]
+        assert len(set(keys)) == len(keys)
+
+
+# ---- hand-built scorer tests: houses 0 (rows 0-2) and 1 (row 3)
+TRUTH = {0: {"address": "1 Oak St", "city": "Dallas", "zip": "75201", "list_price": "100000", "listed_date": "2026-11-17"},
+         1: {"address": "2 Elm St", "city": "Dallas", "zip": "75201", "list_price": "90000", "listed_date": "2026-11-17"}}
+
+
+def hand(dist, row_house, issues=(), seeds=(), golden=None):
+    key = AnswerKey([0, 0, 0, 1], TRUTH, [Distortion(2, dist[0], dist[1], dist[1] in HELD_OUT, dist[2])])
+    houses = [HouseResult(h, v) for h, v in (golden or {}).items()]
+    res = SimpleNamespace(issues=list(issues), review_items=list(seeds), row_house=row_house, houses=houses,
+                          date_order={"-": "dmy", "/": "mdy"})
+    fam = score_run(res, key)["families"][dist[1]]
+    return [b for b in ("fixed_right", "fixed_wrong", "flagged", "let_through") if fam[b]]
+
+
+ADDR = ("address", "case_ws", "  1 Oak St ")
+SAME = {0: "a", 1: "a", 2: "a", 3: "b"}
+
+
+def test_address_scored_by_house_assignment():
+    assert hand(ADDR, SAME) == ["fixed_right"]
+    assert hand(ADDR, {0: "a", 1: "a", 2: "b", 3: "b"}) == ["fixed_wrong"]  # merged into another house
+    assert hand(ADDR, {0: "a", 1: "a", 2: "c", 3: "b"}) == ["let_through"]  # split off alone
+    assert hand(ADDR, {0: "a", 1: "a", 3: "b"}) == ["let_through"]  # dropped from the result
+    near = ReviewSeed("c", "near_dup", {"row_a": 0, "row_b": 2})
+    assert hand(ADDR, {0: "a", 1: "a", 2: "c", 3: "b"}, seeds=[near]) == ["flagged"]
+
+
+def test_field_buckets():
+    fix = lambda to: FieldIssue("zip", "fixed", "2201", to, "rule", 2)
+    z = ("zip", "zip_format", "2201")
+    assert hand(z, SAME, [fix("75201")]) == ["fixed_right"]
+    assert hand(z, SAME, [fix("75999")]) == ["fixed_wrong"]
+    assert hand(z, SAME) == ["let_through"]
+    assert hand(z, SAME, seeds=[ReviewSeed("a", "zip", {"row": 2})]) == ["flagged"]
+    p = ("list_price", "seed_placeholder", "12")
+    assert hand(p, SAME, [FieldIssue("list_price", "rejected", "12", None, "x", 2)]) == ["flagged"]
+    assert hand(p, SAME, [FieldIssue("list_price", "suspicious", 12, None, "x", 2)]) == ["flagged"]
+    assert hand(p, SAME) == ["let_through"]
+
+
+def test_dates_scored_from_pipeline_output():
+    d = ("listed_date", "mixed_dates", "17-11-2026")
+    assert hand(d, SAME, golden={"a": {"listed_date": date(2026, 11, 17)}}) == ["fixed_right"]
+    assert hand(d, SAME, golden={"a": {"listed_date": date(2026, 11, 12)}}) == ["fixed_wrong"]
+    assert hand(d, SAME, golden={"a": {"listed_date": None}}) == ["let_through"]
+    batch = ReviewSeed(None, "date_batch", {"separator": "-", "rows": [2]})
+    assert hand(d, SAME, seeds=[batch], golden={"a": {"listed_date": None}}) == ["flagged"]
