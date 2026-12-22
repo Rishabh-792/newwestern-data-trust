@@ -22,6 +22,7 @@ from app.scorecard import row_key, score_against_truth
 HERE = Path(__file__).parent
 MAX_UPLOAD = 5 * 1024 * 1024
 BODY_CAP = MAX_UPLOAD + 64 * 1024  # multipart boundaries and headers ride on top of the file
+POST_CAP = 64 * 1024  # every POST except /import
 TOO_BIG = "File is larger than 5 MB. Split it and upload the parts."
 with open(HERE.parent / "data" / "properties.csv", encoding="utf-8-sig") as f:
     TRUTH = list(csv.DictReader(f))
@@ -70,25 +71,31 @@ def review_open(provider: str) -> None:
 
 
 class UploadLimit:
-    """Caps POST /import bodies before Starlette spools them: Content-Length first, then counted bytes."""
+    """Caps POST bodies before Starlette spools them (Content-Length first, then counted bytes) and
+    rejects cross-origin POSTs: a present Origin must match Host (no Origin is allowed)."""
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/import":
+        if scope["type"] != "http" or scope["method"] != "POST":
             return await self.app(scope, receive, send)
-        size = dict(scope["headers"]).get(b"content-length", b"0")
-        if not size.isdigit() or int(size) > BODY_CAP:
-            return await HTMLResponse(f'<p>{TOO_BIG} <a href="/">Back</a></p>', 413)(scope, receive, send)
+        h = dict(scope["headers"])
+        origin = h.get(b"origin")
+        if origin is not None and origin.decode("latin-1").split("://", 1)[-1] != h.get(b"host", b"").decode("latin-1"):
+            return await HTMLResponse("<p>Cross-origin request refused.</p>", 403)(scope, receive, send)
+        cap, why = (BODY_CAP, TOO_BIG) if scope["path"] == "/import" else (POST_CAP, "Request body too large.")
+        size = h.get(b"content-length", b"0")
+        if not size.isdigit() or int(size) > cap:
+            return await HTMLResponse(f'<p>{why} <a href="/">Back</a></p>', 413)(scope, receive, send)
         seen = 0
 
         async def counted():  # missing or false Content-Length: stop reading once past the cap
             nonlocal seen
             msg = await receive()
             seen += len(msg.get("body", b""))
-            if seen > BODY_CAP:
-                raise HTTPException(413, TOO_BIG)  # FastAPI passes HTTPException through body parsing
+            if seen > cap:
+                raise HTTPException(413, why)  # FastAPI passes HTTPException through body parsing
             return msg
 
         await self.app(scope, counted, send)

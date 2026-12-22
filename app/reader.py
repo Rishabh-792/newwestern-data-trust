@@ -3,6 +3,8 @@ import csv
 import io
 import re
 
+MAX_ROWS = 20_000  # the whole import runs under one global writer lock
+MAX_CELL = 300
 REQUIRED_COLUMNS = ["address", "city", "state", "list_price", "source"]
 
 
@@ -29,6 +31,10 @@ def read_csv(data: bytes) -> list[dict]:
     missing = [c for c in REQUIRED_COLUMNS if c not in header]
     if missing:
         raise ImportProblem(f"Missing required columns: {', '.join(missing)}.")
+    if len(lines) - 1 > MAX_ROWS:
+        raise ImportProblem(f"File has more than {MAX_ROWS:,} rows. Split it and upload the parts.")
+    if any(len(c) > MAX_CELL for r in lines for c in r):
+        raise ImportProblem(f"A cell is longer than {MAX_CELL} characters. Check the file.")
     if len(lines) == 1:
         raise ImportProblem("File has a header but no data rows.")
     return [dict(zip(header, r + [""] * (len(header) - len(r)))) for r in lines[1:]]

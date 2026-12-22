@@ -75,3 +75,58 @@ def test_pipe_in_components_sanitized_and_malformed_known_skipped():
     assert len(house_key("TX", r.city, r.key).split("|")) == 5
     h, nd = run([r], {"bad": "HB"})
     assert len(h) == 1 and not nd
+
+
+def test_dense_block_still_finds_near_dup():
+    streets = ["Oak", "Pine", "Elm", "Cedar", "Birch", "Maple", "Walnut", "Hickory", "Spruce", "Aspen", "Willow"]
+    rows = [row(i, f"100 {s} St", f"Q{i}") for i, s in enumerate(streets)]
+    rows += [row(11, "100 Magnolia St", "P9"), row(12, "100 Magnolai St", "P9")]
+    h, nd = run(rows)
+    assert len(set(h.values())) == 12 and h[11] == h[12]
+
+
+def test_tiny_budget_reports_skipped():
+    rows = [row(0, "100 Oak St", "A"), row(1, "100 Pine St", "B"), row(2, "100 Elm St", "C")]
+    stats = {}
+    assign_houses(rows, {}, lambda: "H", stats, budget=1)
+    assert stats["fuzzy_skipped"] > 0
+    stats = {}
+    assign_houses(rows, {}, lambda: "H", stats)
+    assert stats["fuzzy_skipped"] == 0
+
+
+def test_budget_exhaustion_lands_in_summary(monkeypatch):
+    from datetime import date
+
+    from app import dedupe
+    from app.pipeline import run as run_pipeline
+    monkeypatch.setattr(dedupe, "NEAR_BUDGET", 1)
+    rows = [{"address": f"100 {s} St", "city": "Dallas", "state": "TX", "list_price": "1", "source": "county"}
+            for s in ("Oak", "Pine", "Elm")]
+    assert run_pipeline(rows, {}, {}, date(2026, 1, 1)).summary["fuzzy_skipped"] > 0
+
+
+def test_heavy_street_with_many_variants_is_bounded():
+    import time
+    base = "x" * 30
+    rows = [row(i, f"100 {base}ab St", "P1") for i in range(20000)]
+    rows += [row(20000 + i, f"100 {base}{chr(97 + i // 26 % 26)}{chr(97 + i % 26)}{chr(97 + i // 676)} St", f"V{i}")
+             for i in range(200)]
+    t = time.time()
+    h, nd = run(rows)
+    took = time.time() - t
+    print(f"amplification: {took:.1f}s, {len(nd)} near-dups")
+    assert took < 3
+
+
+def test_heavy_street_variants_sharing_raw_id_is_bounded():
+    import time
+    base = "x" * 30
+    rows = [row(i, f"100 {base}ab St", "P1" if i == 0 else f"Z{i}") for i in range(20000)]
+    rows += [row(20000 + i, f"100 {base}{chr(97 + i // 26 % 26)}{chr(97 + i % 26)}{chr(97 + i // 676)} St", "P1")
+             for i in range(350)]
+    t = time.time()
+    run(rows)
+    took = time.time() - t
+    print(f"amplification (shared id): {took:.1f}s")
+    assert took < 3

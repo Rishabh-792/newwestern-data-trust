@@ -19,6 +19,7 @@
     ({{ sm.problems.duplicate_rows.before }} duplicate rows merged, {{ s.quarantined }} quarantined).
     <a href="/queue"><strong>{{ s.open_items }} open</strong> decisions in the review queue</a>.
     AI unsure: {{ s.ai_unsure }}.</p>
+  {% if sm.fuzzy_skipped %}<p class="lede">Near-duplicate street check skipped for {{ sm.fuzzy_skipped }} rows (comparison budget reached).</p>{% endif %}
   {% else %}
   <p class="lede">No active import. Upload a file below or reset the demo. <a href="/queue">{{ s.open_items }} open decisions</a>.</p>
   {% endif %}

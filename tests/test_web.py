@@ -264,3 +264,18 @@ def test_card_cites_past_decisions_and_reset_forgets(pool, client):
     assert "timeline" in card  # step timeline rendered
     client.post("/reset")
     assert client.app.state.store.search(("decisions",)) == []
+
+
+def test_other_posts_capped_at_64kb(pool, client):
+    r = client.post("/items/1/comment", content=b"body=" + b"a" * 1_000_000,
+                    headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 413
+
+
+def test_cross_origin_post_forbidden(pool, client):
+    before = _count(pool, "batches")
+    r = client.post("/reset", headers={"Origin": "https://evil.example"}, follow_redirects=False)
+    assert r.status_code == 403
+    assert _count(pool, "batches") == before  # nothing reset
+    r = client.post("/reset", headers={"Origin": "http://testserver"}, follow_redirects=False)
+    assert r.status_code == 303
