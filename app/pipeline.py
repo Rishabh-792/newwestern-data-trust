@@ -52,6 +52,7 @@ def _norm_row(idx: int, raw: dict, order: dict, today: date) -> NormRow | None:
                 (g("state") or "").upper(), None,
                 {"address": addr, "property_type": g("property_type"), "status": g("status")},
                 batch=int(raw.get("_batch") or 0))  # persist passes the batch id so newer imports win
+    r.fields["state"] = r.state or None  # blank must not vote
     issue = lambda f, kind, a, b, why: r.issues.append(FieldIssue(f, kind, a, b, why, idx))
     city_raw = raw.get("city") or ""
     city, how = canonical_city(city_raw, KNOWN_CITIES)
@@ -110,7 +111,7 @@ def run(rows: list[dict], known: dict[str, str], decisions: dict[tuple[str, str]
             if s in unresolved and fx.city in KNOWN_CITIES and levenshtein(s.lower(), fx.city.lower()) <= 2:
                 for r in unresolved[s]:
                     r.city = r.fields["city"] = fx.city
-                    r.issues.append(FieldIssue("city", "fixed", s, fx.city, f"ai: {fx.reason}", r.idx))
+                    r.issues.append(FieldIssue("city", "fixed", s, fx.city, "ai: city spelling", r.idx))
                     ai_rows.add(r.idx)
 
     # suspicious values stay but cannot outvote clean ones

@@ -1,5 +1,7 @@
 name: keep-warm
 
+permissions: {}
+
 on:
   schedule:
     - cron: "*/10 * * * *"

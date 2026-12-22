@@ -71,7 +71,7 @@ def resolve_house(rows, decisions, house_id: str = "") -> HouseResult:
         # a human decision replays while the reviewer's candidate set is unchanged, even if a new copy forms a majority
         # (persist passes a list per field: every past decision, so a rollback can bring an older one back)
         ds = decisions.get(f) if f in CONFLICT_FIELDS else None
-        ds = [x for x in (ds if isinstance(ds, list) else [ds]) if x]
+        ds = [x for x in (ds if isinstance(ds, list) else [ds]) if x and x.value is not None]
         d = next((x for x in ds if x.fingerprint == fingerprint(pub)), None)
         if d:
             res.values[f], res.methods[f] = d.value, "human"

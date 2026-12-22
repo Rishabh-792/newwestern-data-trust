@@ -49,7 +49,8 @@ def test_verify_rejects_value_not_in_candidates():
     assert ai.verify({**ITEM, "near_match": True}, sug(action="merge", value=None))
     assert ai.verify(ITEM, sug(action="unsure", value=None))
     assert not ai.verify(ITEM, sug(action="unsure", value=5))
-    assert ai.verify(ITEM, sug(action="keep_separate", value=None))
+    assert not ai.verify(ITEM, sug(action="keep_separate", value=None))  # only near_dup items may be kept separate
+    assert ai.verify({**ITEM, "kind": "near_dup"}, sug(action="keep_separate", value=None))
 
 
 def test_suggest_returns_none_on_parse_error_and_exception(monkeypatch):

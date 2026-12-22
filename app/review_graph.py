@@ -42,7 +42,7 @@ def build_graph(checkpointer, store, provider_for, pool, *, load_item=None, save
     """The app passes functools.partial(persist.fn, pool) for the three DB effects. eval_run: memory lives in
     ("eval", eval_run), which starts empty, so scorecard runs never see real reviewer answers."""
     if None in (load_item, save_suggestion, decide_fn):
-        from app import persist  # Task 6
+        from app import persist
         load_item = load_item or partial(persist.get_item, pool)
         save_suggestion = save_suggestion or partial(persist.save_suggestion, pool)
         decide_fn = decide_fn or partial(persist.decide, pool)

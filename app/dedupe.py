@@ -16,7 +16,7 @@ PRECEDENCE = {
 FIELD_GROUP = {
     **dict.fromkeys(["sqft", "beds", "baths", "year_built", "lot_sqft", "property_type"], "physical"),
     **dict.fromkeys(["list_price", "status", "days_listed", "listed_date"], "market"),
-    **dict.fromkeys(["address", "city", "zip"], "location"),
+    **dict.fromkeys(["address", "city", "state", "zip"], "location"),
     **dict.fromkeys(["arv_estimate", "repair_estimate", "rent_estimate_monthly"], "estimates"),
 }
 

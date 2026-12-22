@@ -6,7 +6,7 @@ from functools import partial
 from itertools import groupby
 from pathlib import Path
 
-from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -44,10 +44,6 @@ def provider_choice(request: Request, choice: str | None = None) -> str:
     return next((p for p in (choice, request.cookies.get("provider")) if p in ok), default_provider())
 
 
-def _suggest(provider, item, examples, pool):
-    return None if provider == "none" else ai.suggest(provider, item, examples, pool)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     p = app.state.pool = get_pool()
@@ -59,8 +55,10 @@ async def lifespan(app: FastAPI):
     app.state.load, app.state.decide = partial(persist.get_item, p), partial(persist.decide, p)
     app.state.graph = rg.build_graph(
         saver, store, lambda i: PROVIDER.get(i) or default_provider(), p, load_item=app.state.load,
-        save_suggestion=partial(persist.save_suggestion, p), decide_fn=app.state.decide, suggest_fn=_suggest)
-    if persist.landing_stats(p)["houses"] == 0:  # first boot: seed pre-imported; threads start when cards poll
+        save_suggestion=partial(persist.save_suggestion, p), decide_fn=app.state.decide)
+    with p.connection() as c:  # first boot only: a full rollback leaves batches, so decisions survive restarts
+        first_boot = not c.execute("SELECT EXISTS (SELECT 1 FROM batches) AS x").fetchone()["x"]
+    if first_boot:  # seed pre-imported; threads start when cards poll
         persist.reset_demo(p)
     yield
     p.close()
@@ -179,6 +177,8 @@ def landing(request: Request, error: str | None = None, status: int = 200):
 def scorecard_run(request: Request, tasks: BackgroundTasks, provider: str = Form()):
     if provider not in [*ai.available_providers(), "none"]:
         return landing(request, "Unknown or unconfigured provider.", 400)
+    if provider != "none" and ai.budget_left(pool()) < 2:  # a run is two AI runs; refused before it takes the slot
+        return landing(request, "Daily AI budget reached; run skipped.", 429)
     if not evalrun.claim(pool(), provider):
         return landing(request, f"{provider} was already run: once per 10 minutes per provider.", 429)
     tasks.add_task(evalrun.run_and_save, pool(), provider, evalrun.next_seed(pool(), provider))
@@ -212,11 +212,12 @@ def upload(request: Request, file: UploadFile, background: BackgroundTasks, prov
 
 
 @app.get("/queue", response_class=HTMLResponse)
-def queue(request: Request):
-    # ponytail: a few queries per item (item + thread state); a joined reader if queues ever reach hundreds
-    items = [with_thread(persist.get_item(pool(), i)) for i in persist.item_ids(pool())]
+def queue(request: Request, page: int = Query(1, ge=1, le=10**6)):
+    ids = persist.item_ids(pool(), page=page)
+    items = [with_thread(persist.get_item(pool(), i)) for i in ids[:persist.PAGE]]
     houses = [(h, list(g)) for h, g in groupby(items, key=lambda it: it["house_id"])]
-    return templates.TemplateResponse(request, "queue.html", {"houses": houses, "open_count": len(items)})
+    return templates.TemplateResponse(request, "queue.html", {
+        "houses": houses, "page": page, "open_count": persist.open_count(pool()), "next_page": page + 1 if len(ids) > persist.PAGE else None})
 
 
 def _card(request: Request, item_id: int, error: str | None = None, status: int = 200,
@@ -255,19 +256,25 @@ def decide(request: Request, item_id: int, action: str = Form(), value: str | No
 def comment(request: Request, item_id: int, body: str = Form("")):
     if persist.get_item(pool(), item_id) is None:
         return Response("No such review item.", status_code=404)
-    persist.add_comment(pool(), item_id, body[:2000])
+    try:
+        persist.add_comment(pool(), item_id, body[:2000])
+    except ValueError as e:
+        return _card(request, item_id, str(e), 200 if "HX-Request" in request.headers else 400)
     return _card(request, item_id) if "HX-Request" in request.headers else _back("/queue")
 
 
 @app.get("/houses/{house_id}", response_class=HTMLResponse)
-def house(request: Request, house_id: str):
+def house(request: Request, house_id: str, page: int = Query(1, ge=1, le=10**6)):
     g = persist.golden_row(pool(), house_id)
-    events = persist.house_history(pool(), house_id)
-    if g is None and not events:
+    events = persist.house_history(pool(), house_id, page)
+    if g is None and not events and page == 1:
         return Response("No such house.", status_code=404)
-    items = [with_thread(persist.get_item(pool(), i)) for i in persist.item_ids(pool(), house_id)]
+    ids = persist.item_ids(pool(), house_id, page)
+    items = [with_thread(persist.get_item(pool(), i)) for i in ids[:persist.PAGE]]
+    more = len(ids) > persist.PAGE or len(events) > persist.PAGE
     return templates.TemplateResponse(request, "house.html", {
-        "house_id": house_id, "g": g, "events": events, "items": items})
+        "house_id": house_id, "g": g, "events": events[:persist.PAGE], "items": items, "page": page,
+        "next_page": page + 1 if more else None})
 
 
 @app.get("/export.csv")

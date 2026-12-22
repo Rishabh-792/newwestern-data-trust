@@ -2,7 +2,7 @@
 import json
 from datetime import date
 
-from app.ai import ai_city_fn
+from app.ai import ai_city_fn, spend
 from app.corruptor import generate, score_run
 from app.pipeline import run
 
@@ -28,6 +28,8 @@ def save_run(pool, provider: str, seed: int, protected: bool, results: dict) -> 
 
 def run_and_save(pool, provider: str, seed: int) -> None:
     for protected in (True, False):
+        if provider != "none" and not spend(pool):  # AI eval runs share the daily budget; an unfunded run is not saved
+            continue
         save_run(pool, provider, seed, protected, run_eval(provider, seed, protected))
 
 
