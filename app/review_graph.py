@@ -57,21 +57,21 @@ def build_graph(checkpointer, store, provider_for, pool, *, load_item=None, save
         return {"kind": item["kind"], "context": item, "examples": examples, "attempts": 0,
                 "suggestion": None, "steps": [_step("gather", f"{len(examples)} past decisions")]}
 
-    def suggest(state: ReviewState, config: RunnableConfig):
+    def suggest(state: ReviewState):  # no DB effect: a later failure retries from verify, not the paid call
         s = suggest_fn(provider_for(state["item_id"]), state["context"], state["examples"], pool)
         d = s.model_dump() if s is not None else None
-        save_suggestion(state["item_id"], d, config["configurable"]["thread_id"])
         return {"suggestion": d, "steps": [_step("suggest", d["action"] if d else "no answer")]}
 
     def verify(state: ReviewState, config: RunnableConfig) -> Command[Literal["suggest", "human"]]:
-        s = state["suggestion"]
+        s, tid = state["suggestion"], config["configurable"]["thread_id"]
         if s is not None and ai.verify(state["context"], ai.Suggestion.model_validate(s)):
+            save_suggestion(state["item_id"], s, tid)  # only verified suggestions reach the item row
             return Command(goto="human", update={"steps": [_step("verify", "ok")]})
         if state["attempts"] < 1:
             return Command(goto="suggest", update={"attempts": state["attempts"] + 1,
                                                    "steps": [_step("verify", "failed")]})
-        # clear the unverified suggestion from the item row
-        save_suggestion(state["item_id"], None, config["configurable"]["thread_id"])
+        if provider_for(state["item_id"]) != "none":  # marks the item "AI unsure"; no AI chosen is not unsure
+            save_suggestion(state["item_id"], None, tid)
         return Command(goto="human", update={"suggestion": None, "steps": [
             _step("verify", "failed"), _step("unsure", "AI unsure")]})
 
@@ -81,9 +81,7 @@ def build_graph(checkpointer, store, provider_for, pool, *, load_item=None, save
     def apply(state: ReviewState):
         d, it = state["decision"], state["context"]
         if decide_fn(state["item_id"], d["action"], d.get("value"), "human"):  # False: someone else decided first
-            store.put(ns(state["kind"]), str(state["item_id"]), {
-                "field": it.get("field"), "candidates": it.get("candidates", []),
-                "chosen": _chosen(state, d), "action": d["action"]})
+            _remember(store, ns(state["kind"]), state["item_id"], it, state["suggestion"], d)
         return {"steps": [_step("apply", d["action"])]}
 
     b = StateGraph(ReviewState)
@@ -98,44 +96,55 @@ def build_graph(checkpointer, store, provider_for, pool, *, load_item=None, save
     return b.compile(checkpointer=checkpointer, store=store)
 
 
-def _chosen(state, d):
-    """The value the decision kept, mirroring persist.decide: approve takes the (verified) suggestion, else baseline."""
+def _remember(store, ns, item_id: int, item: dict, suggestion: dict | None, d: dict) -> None:
+    """Upserts the decision into memory. chosen mirrors persist.decide: approve takes the (verified) suggestion,
+    else the baseline."""
     if d["action"] == "edit":
-        return d.get("value")
-    if state["kind"] == "near_dup":
-        return "merge" if d["action"] == "approve" else "keep_separate"
-    s = state["suggestion"]
-    if d["action"] == "approve" and s and s.get("value") is not None:
-        return s["value"]
-    return state["context"].get("baseline")
+        chosen = d.get("value")
+    elif item["kind"] == "near_dup":
+        chosen = "merge" if d["action"] == "approve" else "keep_separate"
+    elif d["action"] == "approve" and suggestion and suggestion.get("value") is not None:
+        chosen = suggestion["value"]
+    else:
+        chosen = item.get("baseline")
+    store.put(ns, str(item_id), {"field": item.get("field"), "candidates": item.get("candidates", []),
+                                 "chosen": chosen, "action": d["action"]})
 
 
 def config(item: dict) -> dict:
     return {"configurable": {"thread_id": thread_id(item["gen"], item["batch_id"], item["id"])}}
 
 
-# ponytail: in-process guard against two runs of one thread; one uvicorn worker only (a DB lease if that changes)
+# ponytail: in-process guards (one run per thread, 3 runs in all); one uvicorn worker only (a DB lease if that changes)
 _BUSY: set[str] = set()
 _BUSY_LOCK = threading.Lock()
+# Never wait for a slot: polls run as BackgroundTasks on the shared anyio threadpool, so blocking here would starve routes
+_RUN = threading.BoundedSemaphore(3)
 
 
 def start_review(graph, item_id: int, load_item) -> None:
-    """Starts the thread, or continues one stuck mid-run (values saved, never reached the human step)."""
-    cfg = config(load_item(item_id))
-    tid = cfg["configurable"]["thread_id"]
-    with _BUSY_LOCK:
-        if tid in _BUSY:
-            return
-        _BUSY.add(tid)
+    """Starts the thread, or continues one stuck mid-run (values saved, never reached the human step).
+    Returns at once when 3 runs are going; the card's next poll tries again."""
+    if not _RUN.acquire(blocking=False):
+        return
     try:
-        st = graph.get_state(cfg)
-        if not st.values:
-            graph.invoke({"item_id": item_id}, cfg, durability=EXIT)
-        elif st.next and st.next not in (("human",), ("apply",)):  # apply waits for a human retry
-            graph.invoke(None, cfg, durability=EXIT)
-    finally:
+        cfg = config(load_item(item_id))
+        tid = cfg["configurable"]["thread_id"]
         with _BUSY_LOCK:
-            _BUSY.discard(tid)
+            if tid in _BUSY:
+                return
+            _BUSY.add(tid)
+        try:
+            st = graph.get_state(cfg)
+            if not st.values:
+                graph.invoke({"item_id": item_id}, cfg, durability=EXIT)
+            elif st.next and st.next not in (("human",), ("apply",)):  # apply waits for a human retry
+                graph.invoke(None, cfg, durability=EXIT)
+        finally:
+            with _BUSY_LOCK:
+                _BUSY.discard(tid)
+    finally:
+        _RUN.release()
 
 
 def start_pending(graph, item_ids, load_item) -> None:
@@ -150,7 +159,8 @@ def start_pending(graph, item_ids, load_item) -> None:
 
 
 def resume_review(graph, item_id: int, action: str, value, load_item, decide_fn) -> None:
-    cfg = config(load_item(item_id))
+    item = load_item(item_id)
+    cfg = config(item)
     d = {"action": action, "value": value}
     nxt = graph.get_state(cfg).next
     if nxt == ("human",):
@@ -158,8 +168,8 @@ def resume_review(graph, item_id: int, action: str, value, load_item, decide_fn)
     elif nxt == ("apply",):  # the last apply raised (bad edit value): retry with this decision
         graph.update_state(cfg, {"decision": d}, as_node="human")
         graph.invoke(None, cfg, durability=EXIT)
-    else:  # no thread, still thinking, or finished: decide() directly (idempotent)
-        decide_fn(item_id, action, value, "human")
+    elif decide_fn(item_id, action, value, "human"):  # no thread, still thinking, or finished: decide() directly
+        _remember(graph.store, ("decisions", item["kind"]), item_id, item, item.get("ai_suggestion"), d)
 
 
 def timeline(graph, item_id: int, load_item) -> list[dict]:

@@ -40,9 +40,9 @@ class Fakes:
         return first
 
 
-def make(suggestions, store=None, **kw):
+def make(suggestions, store=None, provider="gemini", **kw):
     f = Fakes(suggestions)
-    g = rg.build_graph(InMemorySaver(), store or InMemoryStore(), lambda i: "gemini", None,
+    g = rg.build_graph(InMemorySaver(), store or InMemoryStore(), lambda i: provider, None,
                        load_item=f.load_item, save_suggestion=f.save_suggestion,
                        decide_fn=f.decide, suggest_fn=f.suggest_fn, **kw)
     return g, f
@@ -199,3 +199,41 @@ def test_eval_namespace_isolated():
     resume(g, f, "approve", None)
     assert [m.key for m in store.search(("eval", "r1"))] == ["7"]
     assert [m.key for m in store.search(("decisions", "price"))] == ["1"]
+
+
+# ---- fix round 1 ----
+
+def test_start_review_skips_when_run_cap_is_full():
+    g, f = make([GOOD])
+    held = [rg._RUN.acquire(blocking=False) for _ in range(3)]
+    try:
+        assert all(held)
+        start(g, f)  # returns at once: a poll never queues behind running reviews
+        assert f.calls == [] and not g.get_state(cfg()).values
+    finally:
+        for _ in held:
+            rg._RUN.release()
+    start(g, f)
+    assert g.get_state(cfg()).next == ("human",)
+
+
+def test_unverified_suggestion_never_written():
+    g, f = make([BAD, GOOD])
+    start(g, f)
+    assert f.saved == [(7, GOOD.model_dump(), "1:2:7")]  # suggest has no DB effect; verify saves what passed
+
+
+def test_no_ai_provider_leaves_item_unmarked():
+    g, f = make([None, None], provider="none")
+    start(g, f)
+    assert g.get_state(cfg()).next == ("human",) and f.saved == []  # not counted as "AI unsure"
+
+
+def test_decide_fallback_also_remembers():
+    store = InMemoryStore()
+    g, f = make([], store)
+    resume(g, f, "reject", None)  # no thread yet (AI still thinking): decide() directly
+    assert store.get(("decisions", "price"), "7").value == {
+        "field": "price", "candidates": ITEM["candidates"], "chosen": 500000, "action": "reject"}
+    resume(g, f, "approve", None)  # second decide is a no-op: memory unchanged
+    assert store.get(("decisions", "price"), "7").value["action"] == "reject"

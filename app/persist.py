@@ -66,7 +66,7 @@ def _ask_ai_city(pool, rows, today, live, stored=()):
     try:
         if not miss or not spend(pool):
             return None
-        got = live(miss, KNOWN_CITIES)
+        got = {s: f for s, f in live(miss, KNOWN_CITIES).items() if s in miss}  # only what was sent
     except Exception:
         return None
     return lambda strings, known: {s: got[s] for s in strings if s in got}
@@ -299,9 +299,12 @@ def add_comment(pool, item_id: int, body: str) -> None:
 
 
 def save_suggestion(pool, item_id: int, suggestion: dict | None, thread_id: str) -> None:
+    """No-op for a run started before a reset: item ids restart, so the id may now be another item."""
     with pool.connection() as c:
-        c.execute("UPDATE review_items SET ai_suggestion = %s, thread_id = %s WHERE id = %s",
-                  (Jsonb(suggestion) if suggestion is not None else None, thread_id, item_id))
+        c.execute("UPDATE review_items SET ai_suggestion = %s, thread_id = %s WHERE id = %s "
+                  "AND %s = coalesce((SELECT gen FROM workspace), 0)",
+                  (Jsonb(suggestion) if suggestion is not None else None, thread_id, item_id,
+                   int(thread_id.split(":")[0])))
 
 
 def rollback(pool, batch_id: int, today: date | None = None) -> None:

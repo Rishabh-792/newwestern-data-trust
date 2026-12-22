@@ -110,7 +110,7 @@ def test_approve_takes_ai_suggestion_only_if_it_is_a_candidate(pool):
     persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
     partner_ash(pool, 330000, "R9002")
     [new] = price_items(pool)
-    persist.save_suggestion(pool, new["id"], {"action": "pick_value", "value": 330000}, "t")
+    persist.save_suggestion(pool, new["id"], {"action": "pick_value", "value": 330000}, "0:0:0")  # gen 0: no reset ran
     assert persist.decide(pool, new["id"], "approve", None, today=TODAY)
     assert golden(pool)[item["house_id"]]["values"]["list_price"] == 330000
 
@@ -118,7 +118,7 @@ def test_approve_takes_ai_suggestion_only_if_it_is_a_candidate(pool):
 def test_approve_ignores_suggestion_outside_candidates(pool):
     seed(pool)
     [item] = price_items(pool)
-    persist.save_suggestion(pool, item["id"], {"action": "pick_value", "value": 1}, "t")
+    persist.save_suggestion(pool, item["id"], {"action": "pick_value", "value": 1}, "0:0:0")
     assert persist.decide(pool, item["id"], "approve", None, today=TODAY)
     assert golden(pool)[item["house_id"]]["values"]["list_price"] == 341000  # baseline, never 1
 
@@ -257,3 +257,13 @@ def test_import_completes_when_ai_city_raises(pool):
 
     assert persist.import_file(pool, "a.csv", _city_csv("Qqq"), TODAY, ai_city=boom)
     assert len(golden(pool)) == 1
+
+
+def test_save_suggestion_ignores_runs_from_before_a_reset(pool):
+    persist.reset_demo(pool, TODAY)
+    persist.reset_demo(pool, TODAY)  # gen 2: item ids restart
+    [item] = price_items(pool)
+    persist.save_suggestion(pool, item["id"], {"action": "unsure"}, f"1:{item['batch_id']}:{item['id']}")
+    assert price_items(pool)[0]["ai_suggestion"] is None and price_items(pool)[0]["thread_id"] is None
+    persist.save_suggestion(pool, item["id"], {"action": "unsure"}, f"2:{item['batch_id']}:{item['id']}")
+    assert price_items(pool)[0]["ai_suggestion"] == {"action": "unsure"}
