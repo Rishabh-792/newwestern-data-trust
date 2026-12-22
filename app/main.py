@@ -1,4 +1,5 @@
 import csv
+import hashlib
 from contextlib import asynccontextmanager
 from datetime import date
 from functools import partial
@@ -106,6 +107,8 @@ app = FastAPI(lifespan=lifespan)
 app.add_middleware(UploadLimit)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on
+# content hash on the stylesheet URL, so each deploy busts cached CSS
+templates.env.globals["css_v"] = hashlib.sha1((HERE / "static" / "style.css").read_bytes()).hexdigest()[:8]
 
 
 def num(v):

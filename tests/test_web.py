@@ -308,3 +308,11 @@ def test_house_page_card_heading_sits_under_review_items(pool, client):
                        headers={**HX, "HX-Current-URL": f"http://testserver/houses/{it['house_id']}"}).text
     assert f'<h3 id="item-{it["id"]}-h">' in swap and 'class="card-link"' not in swap
     assert f'<h2 id="item-{it["id"]}-h">' in client.get("/queue").text
+
+
+def test_stylesheet_url_carries_content_version(pool, client):
+    import hashlib
+    from pathlib import Path
+
+    v = hashlib.sha1((Path(__file__).parent.parent / "app" / "static" / "style.css").read_bytes()).hexdigest()[:8]
+    assert f'/static/style.css?v={v}"' in client.get("/").text  # a new deploy busts browsers' cached CSS
