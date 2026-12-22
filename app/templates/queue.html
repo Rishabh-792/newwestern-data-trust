@@ -1,17 +1,17 @@
 {% extends "base.html" %}
-{% block title %}Review queue · Property data trust{% endblock %}
+{% block title %}Review queue, Property data trust{% endblock %}
 {% block main %}
+<div class="column">
 <h1>Review queue</h1>
 {% if not houses %}
-  <p>Nothing needs a decision. Every house is resolved; <a href="/">back to the overview</a> or upload a new file there.</p>
+  <p class="lede">Nothing needs a decision. Every house is resolved. Go <a href="/">back to the overview</a> to upload a new file.</p>
 {% else %}
-  <p class="lede">{{ houses | map(attribute="1") | map("length") | sum }} decisions across {{ houses | length }} houses. Approve the suggested value, pick a candidate, or type the right one.</p>
-  {% for house_id, items in houses %}
-  <section class="house">
-    <h2>{% if house_id %}{{ items[0].address or house_id }} <a href="/houses/{{ house_id }}" class="history">History</a>
-        {% else %}Whole import{% endif %}</h2>
-    {% for it in items %}{% include "_item.html" %}{% endfor %}
-  </section>
-  {% endfor %}
+  <p class="summary"><strong>{{ open_count }} open decision{{ "s" if open_count != 1 }}</strong>
+    <span>across {{ houses | length }} house{{ "s" if houses | length != 1 }}</span></p>
+  <p class="note">Approve the suggested value, tap a candidate to use it, or type the right one.</p>
+  <div class="cards" aria-live="polite">
+    {% for house_id, items in houses %}{% for it in items %}{% include "_item.html" %}{% endfor %}{% endfor %}
+  </div>
 {% endif %}
+</div>
 {% endblock %}

@@ -267,3 +267,20 @@ def test_save_suggestion_ignores_runs_from_before_a_reset(pool):
     assert price_items(pool)[0]["ai_suggestion"] is None and price_items(pool)[0]["thread_id"] is None
     persist.save_suggestion(pool, item["id"], {"action": "unsure"}, f"2:{item['batch_id']}:{item['id']}")
     assert price_items(pool)[0]["ai_suggestion"] == {"action": "unsure"}
+
+
+def test_golden_status_matches_quality_and_item_shows_decision(pool):
+    seed(pool)
+    st = persist.golden_status(pool)
+    s = persist.landing_stats(pool)
+    assert len(st) == s["houses"] == 120 and {x for _, x in st} == {"ready", "decide"}
+    ready = sum(x == "ready" for _, x in st)
+    assert s["ready"] == ready  # the bar's count query and the grid's list agree
+    assert s["quality_pct"] == round(100 * ready / (s["houses"] + s["quarantined"]), 1)
+    assert [x for _, x in st] == sorted((x for _, x in st), reverse=True)  # ready first
+    [item] = price_items(pool)
+    assert persist.get_item(pool, item["id"])["decision"] is None
+    persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
+    d = persist.get_item(pool, item["id"])["decision"]
+    assert float(d["value"]) == 322000 and d["actor"] == "human" and d["action"] == "edit"
+    assert dict(persist.golden_status(pool))[item["house_id"]] == "ready" or not golden(pool)[item["house_id"]]["complete"]

@@ -201,9 +201,9 @@ def test_import_completes_when_provider_raises(pool, client, monkeypatch):
                     "WHERE kind = 'price' AND payload->>'address' = '12 Elm St'")
     assert it["ai_suggestion"] is None and it["thread_id"]  # the review thread ran, AI gave nothing
     card = client.get(f"/items/{it['id']}", headers=HX).text
-    assert "AI unsure" in card and "every 2s" not in card
+    assert "AI is unsure" in card and "every 2s" not in card
     import re
-    assert int(re.search(r"AI unsure: (\d+)", client.get("/").text).group(1)) >= 1
+    assert int(re.search(r"AI was unsure on (\d+)", client.get("/").text).group(1)) >= 1
 
 
 def test_decide_resumes_thread_and_remembers(pool, client):
@@ -245,9 +245,9 @@ def test_card_polls_only_while_thinking(pool, client):
     g.checkpointer.delete_thread(cfg["configurable"]["thread_id"])
     g.invoke({"item_id": it["id"]}, cfg, interrupt_before=["suggest"])  # a run cut off before the AI answered
     card = client.get(f"/items/{it['id']}", headers=HX).text
-    assert "AI thinking" in card and 'hx-trigger="every 2s"' in card
+    assert "AI is reviewing" in card and 'hx-trigger="every 2s"' in card
     card = client.get(f"/items/{it['id']}", headers=HX).text  # the poll restarted the stuck thread
-    assert "AI thinking" not in card and "every 2s" not in card
+    assert "AI is reviewing" not in card and "every 2s" not in card
     assert [s["node"] for s in g.get_state(cfg).values["steps"]][-1] == "unsure"
 
 
@@ -279,3 +279,32 @@ def test_cross_origin_post_forbidden(pool, client):
     assert _count(pool, "batches") == before  # nothing reset
     r = client.post("/reset", headers={"Origin": "http://testserver"}, follow_redirects=False)
     assert r.status_code == 303
+
+
+def test_parcel_grid_is_one_image_without_tab_stops(pool, client):
+    from app.persist import landing_stats
+
+    s = landing_stats(pool)
+    page = client.get("/").text
+    label = f'role="img" aria-label="{s["quality_pct"]}% ready: {s["ready"]} ready, {s["houses"] - s["ready"]} need a decision'
+    assert label in page
+    assert page.count('tabindex="-1"') == s["houses"] == page.count('<a href="/houses/')
+
+
+def test_large_import_draws_bar_without_listing_houses(pool, client, monkeypatch):
+    from app import main, persist
+
+    monkeypatch.setattr(main, "GRID_MAX", 10)
+    monkeypatch.setattr(persist, "golden_status", lambda p: pytest.fail("listed every house above the cutoff"))
+    page = client.get("/").text
+    assert 'class="bar" role="img"' in page and 'class="parcels"' not in page
+
+
+def test_house_page_card_heading_sits_under_review_items(pool, client):
+    it = _price_item(pool)
+    page = client.get(f"/houses/{it['house_id']}").text
+    assert f'<h3 id="item-{it["id"]}-h">' in page and 'class="card-link"' not in page
+    swap = client.post(f"/items/{it['id']}/comment", data={"body": "ok"},
+                       headers={**HX, "HX-Current-URL": f"http://testserver/houses/{it['house_id']}"}).text
+    assert f'<h3 id="item-{it["id"]}-h">' in swap and 'class="card-link"' not in swap
+    assert f'<h2 id="item-{it["id"]}-h">' in client.get("/queue").text
