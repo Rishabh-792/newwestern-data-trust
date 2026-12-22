@@ -66,11 +66,41 @@ def test_suggest_returns_none_on_parse_error_and_exception(monkeypatch):
 
 
 def test_budget_exhausted_returns_none(pool, monkeypatch):
-    monkeypatch.setenv("AI_DAILY_CALL_BUDGET", "1")
+    monkeypatch.setenv("AI_DAILY_CALL_BUDGET", "2")
     calls = fake_model(monkeypatch, lambda m: ok(sug()))
     assert ai.suggest("gemini", ITEM, [], pool=pool) is not None
+    assert ai.suggest("gemini", ITEM, [], pool=pool) is not None
     assert ai.suggest("gemini", ITEM, [], pool=pool) is None
-    assert len(calls) == 1
+    assert len(calls) == 2
+
+
+def test_suggest_none_when_pool_raises(monkeypatch):
+    class BadPool:
+        def connection(self):
+            raise RuntimeError("db down")
+
+    calls = fake_model(monkeypatch, lambda m: ok(sug()))
+    assert ai.suggest("gemini", ITEM, [], pool=BadPool()) is None
+    assert calls == []
+
+
+def test_ai_city_empty_known_and_model_raises(monkeypatch):
+    calls = fake_model(monkeypatch, lambda m: ok(None))
+    assert ai.ai_city_fn("gemini")(["x"], []) == {}
+    assert calls == []
+
+    def boom(m):
+        raise RuntimeError("x")
+
+    fake_model(monkeypatch, boom)
+    assert ai.ai_city_fn("gemini")(["x"], ["Austin"]) == {}
+
+
+def test_long_explanation_truncated_and_pick_value_normalized(monkeypatch):
+    fake_model(monkeypatch, lambda m: ok(sug(value="5e5", explanation="y" * 300, candidate_source=None)))
+    s = ai.suggest("gemini", ITEM, [])
+    assert len(s.explanation) == 200
+    assert s.value == 500000 and s.candidate_source == "mls"
 
 
 def test_ai_city_batched_single_call(monkeypatch):
