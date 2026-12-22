@@ -16,6 +16,8 @@ score_run(result, key) classifies every distortion (row, field) into exactly one
                 review seed (date_batch rows are always flagged), or (addresses) is in a near_dup seed. Eval runs answer no review items: pending = flagged.
   let_through : left wrong with nothing raised (incl. a street/city typo that split the house off silently).
 weighted_error = 2*fixed_wrong + flagged (a wrong auto-fix costs twice a flag).
+Held-out numbers from a protected run (the default) are reference-protected; `protected` is in the score output.
+Unprotected address scoring: reference = majority predicted house of the true house's rows (ties -> let_through).
 City typos also report how many canonical_city (difflib) alone resolves: the baseline an AI fallback is
 compared against (AI column filled in by 11b).
 """
@@ -61,6 +63,7 @@ class AnswerKey:
     row_house: list[int]          # true house of every row (by row index)
     truth: dict[int, dict]        # true house -> true value of every field (strings)
     distortions: list[Distortion]
+    protected: bool = True        # False: no clean copy-0 reference, compound city+address rows allowed
 
 
 def _typo(rng: random.Random, word: str) -> str:
@@ -141,7 +144,11 @@ def _date_variant(rng, iso: str):
             ("unseen_format", f"{MONTHS[d.month - 1]} {d.day} {d.year}")]
 
 
-def generate(seed: int, n_houses: int = 40) -> tuple[list[dict], AnswerKey]:
+def generate(seed: int, n_houses: int = 40, protected: bool = True) -> tuple[list[dict], AnswerKey]:
+    """protected=True (default): copy 0 of every house keeps address+city clean (a dedupe anchor) and a row gets at
+    most one of city/address distortion, so all reported numbers are REFERENCE-PROTECTED and optimistic for
+    held-out typos. protected=False removes both protections; report both. The flag is carried on the AnswerKey
+    and echoed as `protected` in score_run output."""
     rng = random.Random(seed)
     houses, id_of = _houses(rng, n_houses)
     rows, row_house, dist = [], [], []
@@ -154,7 +161,7 @@ def generate(seed: int, n_houses: int = 40) -> tuple[list[dict], AnswerKey]:
                 dist.append(Distortion(idx, field, family, family in HELD_OUT, raw))
                 r[field] = raw
 
-            city_hit = n and rng.random() < .35  # one house-identity distortion per row, never on copy 0
+            city_hit = (n > 0 or not protected) and rng.random() < .35  # protected: one house-identity distortion per row, never on copy 0
             if city_hit:  # city
                 c = t["city"]
                 opts = [("case_ws", rng.choice([c.upper(), c.lower(), f" {c}  "])),
@@ -163,7 +170,7 @@ def generate(seed: int, n_houses: int = 40) -> tuple[list[dict], AnswerKey]:
             if rng.random() < .3:  # zip
                 z = t["zip"]
                 hit("zip", "zip_format", z[1:] if z[0] == "0" and rng.random() < .6 else f"{z}-{rng.randrange(1000, 9999)}")
-            if n and not city_hit and rng.random() < .3:  # address
+            if (n > 0 or not protected) and not (city_hit and protected) and rng.random() < .3:  # address
                 hit("address", *rng.choice(_address_variant(rng, t["address"])))
             if rng.random() < .15:  # price
                 hit("list_price", *rng.choice([("seed_placeholder", rng.choice(["12", "1200", "9999999"])),
@@ -181,7 +188,7 @@ def generate(seed: int, n_houses: int = 40) -> tuple[list[dict], AnswerKey]:
     for i, r in enumerate(rows):
         r["record_id"] = f"R{i + 1:04d}"
     key = AnswerKey([row_house[o] for o in order], dict(enumerate(houses)),
-                    [Distortion(new[d.row], d.field, d.family, d.held_out, d.raw) for d in dist])
+                    [Distortion(new[d.row], d.field, d.family, d.held_out, d.raw) for d in dist], protected)
     return rows, key
 
 
@@ -224,10 +231,33 @@ def score_run(result, key: AnswerKey) -> dict:
         clean = Counter(rh[i] for i in sibs if i not in dirty)
         return {clean.most_common(1)[0][0]} if clean else {rh[i] for i in sibs}
 
+    typo_rows = {d.row for d in key.distortions if d.family == "typo_edit12" and d.field in ("address", "city")}
+
+    def unprotected_address(d: Distortion, ph) -> str:
+        """No clean anchor: reference = the predicted house holding the majority of the true house's rows (ties ->
+        let_through). A non-typo row judged only against typo-distorted siblings is attributed to the typo family."""
+        if ph is None:
+            return "let_through"
+        me = key.row_house[d.row]
+        sibs = [i for i in members[me] if i != d.row and i in rh]
+        voters = [i for i in sibs if d.family == "typo_edit12" or i not in typo_rows]
+        if d.family != "typo_edit12" and not voters:
+            return "fixed_right" if any(rh[i] == ph for i in sibs) else "typo_split"
+        top = Counter([rh[i] for i in voters] + [ph]).most_common(2)
+        if len(top) > 1 and top[0][1] == top[1][1]:
+            return "let_through"
+        if top[0][0] == ph:
+            return "fixed_right"
+        if d.row in seed_rows["address"]:
+            return "flagged"
+        return "fixed_wrong" if owners[ph] - {me} else "let_through"
+
     def classify(d: Distortion) -> str:
         t = key.truth[key.row_house[d.row]][d.field]
         fixes = [i for i in by_row[(d.row, d.field)] if i.kind == "fixed"]
         ph = rh.get(d.row)
+        if d.field == "address" and not key.protected:
+            return unprotected_address(d, ph)
         if d.field == "address":  # correct = assigned to the house of its true siblings
             if ph is not None and ph in reference(d):
                 return "fixed_right"
@@ -250,6 +280,8 @@ def score_run(result, key: AnswerKey) -> dict:
     fam = {f: {"held_out": f in HELD_OUT, "n": 0, **dict.fromkeys(buckets, 0)} for f in SEEN + HELD_OUT}
     for d in key.distortions:
         b = classify(d)
+        if b == "typo_split":  # split caused by a held-out typo sibling: charge it to that family, not the seen one
+            d, b = Distortion(d.row, d.field, "typo_edit12", True, d.raw), "let_through"
         fam[d.family]["n"] += 1
         fam[d.family][b] += 1
     for v in fam.values():
@@ -266,7 +298,7 @@ def score_run(result, key: AnswerKey) -> dict:
 
     typos = [d for d in key.distortions if d.family == "typo_edit12" and d.field == "city"]
     base = sum(canonical_city(d.raw, KNOWN_CITIES)[0] == key.truth[key.row_house[d.row]]["city"] for d in typos)
-    return {"families": fam, "seen": total(False), "held_out": total(True),
+    return {"protected": key.protected, "families": fam, "seen": total(False), "held_out": total(True),
             "dedupe": {"precision": tp / (tp + fp) if tp + fp else None, "recall": tp / (tp + fn) if tp + fn else None,
                        "tp": tp, "fp": fp, "fn": fn},
             "city_typos": {"n": len(typos), "difflib_baseline_resolved": base, "ai_resolved": None}}

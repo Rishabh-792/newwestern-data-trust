@@ -129,3 +129,45 @@ def test_dates_scored_from_pipeline_output():
     assert hand(d, SAME, golden={"a": {"listed_date": None}}) == ["let_through"]
     batch = ReviewSeed(None, "date_batch", {"separator": "-", "rows": [2]})
     assert hand(d, SAME, seeds=[batch], golden={"a": {"listed_date": None}}) == ["flagged"]
+
+
+def test_unprotected_is_deterministic_and_labelled():
+    a, ka = generate(7, protected=False)
+    assert (a, ka) == generate(7, protected=False) and a != generate(7)[0]
+    s = score_run(run(a, {}, {}, TODAY), ka)
+    assert s["protected"] is False and ka.protected is False
+    assert score_run(run(*[generate(7)[0], {}, {}, TODAY]), generate(7)[1])["protected"] is True
+    assert s["held_out"]["n"] == sum(s["families"][f]["n"] for f in HELD_OUT)
+
+
+def test_unprotected_has_compound_rows_and_no_clean_copy0():
+    both = 0
+    for seed in SEEDS:
+        _, key = generate(seed, protected=False)
+        rows_with = {}
+        for d in key.distortions:
+            rows_with.setdefault(d.row, set()).add(d.field)
+        both += sum({"city", "address"} <= f for f in rows_with.values())
+    assert both > 0
+
+
+def hand_unprotected(row_house, dist=ADDR, typo_rows=()):
+    ds = [Distortion(2, dist[0], dist[1], dist[1] in HELD_OUT, dist[2])]
+    ds += [Distortion(r, "address", "typo_edit12", True, "x") for r in typo_rows]
+    key = AnswerKey([0, 0, 0, 1], TRUTH, ds, protected=False)
+    res = SimpleNamespace(issues=[], review_items=[], row_house=row_house, houses=[], date_order={})
+    return score_run(res, key)["families"]
+
+
+def test_unprotected_majority_reference():
+    f = hand_unprotected({0: "a", 1: "a", 2: "a", 3: "b"})
+    assert f["case_ws"]["fixed_right"] == 1
+    f = hand_unprotected({0: "a", 1: "b2", 2: "c", 3: "b"})  # three-way split: no majority, tie -> let_through
+    assert f["case_ws"]["let_through"] == 1
+
+
+def test_unprotected_typo_split_attributed_to_typo_family():
+    # row 2 (case_ws) has only typo siblings; they split off, so the split is the typo family's
+    f = hand_unprotected({0: "t0", 1: "t1", 2: "a", 3: "b"}, typo_rows=(0, 1))
+    assert f["case_ws"]["let_through"] == 0 and f["case_ws"]["n"] == 0
+    assert f["typo_edit12"]["n"] == 3 and f["typo_edit12"]["let_through"] >= 1

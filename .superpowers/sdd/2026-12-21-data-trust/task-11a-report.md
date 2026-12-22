@@ -44,3 +44,21 @@ New numbers (R/W/F/L):
 | 2 | 112 | 92/0/20/0 | 35 | 29/0/5/1 | 1.00/0.98 | 5/5 |
 | 3 | 85 | 60/0/25/0 | 55 | 42/0/7/6 | 1.00/0.88 | 10/14 |
 Note: held-out typo counts are lower mainly because copy 0 is now protected and typos/city share the one-per-row slot; the unscored-by-oracle address numbers did not worsen for unseen_format (all fixed_right by real house assignment).
+
+## Fix round 2 (protected vs unprotected)
+`generate(seed, n_houses=40, protected=True)`; protected=False drops the clean copy-0 anchor and allows compound city+address rows.
+`AnswerKey.protected` and `score_run(...)["protected"]` label every number; generate docstring says protected held-out numbers are reference-protected/optimistic.
+Unprotected address reference = majority predicted house of the true house's rows (tie -> let_through); a non-typo row whose only siblings are typo rows
+is fixed_right if it shares a house with one, else its split is attributed to typo_edit12 (let_through, n moved to that family).
+RED: `4 failed, 17 passed` (all four new unprotected tests). GREEN: `21 passed`; full suite passes.
+
+Per-family fixed_right/fixed_wrong/flagged/let_through:
+| seed | run | seen total | held-out total | typo_edit12 | dedupe P/R | seen let_through |
+|---|---|---|---|---|---|---|
+| 1 | protected | 70/0/16/0 | 48/0/7/2 | 18/0/0/2 | 1.00/0.96 | 0 |
+| 1 | unprotected | 88/0/16/0 | 45/0/11/8 | 22/0/0/8 | 1.00/0.84 | 0 |
+| 2 | protected | 92/0/20/0 | 29/0/5/1 | 10/0/0/1 | 1.00/0.98 | 0 |
+| 2 | unprotected | 119/0/17/0 | 42/0/9/10 | 19/0/0/10 | 1.00/0.85 | 0 |
+| 3 | protected | 60/0/25/0 | 42/0/7/6 | 19/0/0/6 | 1.00/0.88 | 0 |
+| 3 | unprotected | 99/0/20/2 | 41/0/9/16 | 25/0/0/16 | 1.00/0.78 | 2 |
+Unprotected held-out typo let_through is 4-8x the protected figure. Seed 3 unprotected has 2 seen case_ws let_through (reported, not tuned).
