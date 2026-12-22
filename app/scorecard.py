@@ -7,6 +7,7 @@ from app.pipeline import KNOWN_CITIES
 from app.validate import reject_value
 
 FIELDS = ["list_price", "sqft", "beds", "baths", "zip", "city"]
+NUMERIC_FIELDS = {"list_price", "sqft", "beds", "baths"}
 PLACEHOLDERS = {"list_price": {12, 1200, 9999999}, "sqft": {120, 45000}}
 
 
@@ -18,7 +19,7 @@ def row_key(r: dict) -> str:
 def _same(f: str, got, want) -> bool:
     if got is None or want is None:
         return False
-    if isinstance(got, (int, float)) or isinstance(want, (int, float)):
+    if f in NUMERIC_FIELDS:  # zip/city are strings: "2134" must not equal "02134"
         try:
             return float(got) == float(want)
         except (TypeError, ValueError):
