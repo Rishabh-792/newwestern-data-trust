@@ -151,11 +151,11 @@ def assign_houses(rows, known, new_id: Callable[[], str], stats: dict | None = N
                 left -= 1
                 if _near(s, r.key.street):
                     streets.append(s)
+            n = sum(len(seen[block][s]) for s in streets)  # pre-pay the expansion and its sort
+            if n > left:
+                cut, n, streets = True, 0, []
+            left -= n
             for o in sorted((o for s in streets for o in seen[block][s].values()), key=lambda o: o.idx):
-                if left <= 0:  # backstop: expansion is charged like comparisons
-                    cut = True
-                    break
-                left -= 1
                 if o.raw_id == r.raw_id:
                     merged = out[o.idx]
                     break

@@ -117,3 +117,16 @@ def test_heavy_street_with_many_variants_is_bounded():
     took = time.time() - t
     print(f"amplification: {took:.1f}s, {len(nd)} near-dups")
     assert took < 3
+
+
+def test_heavy_street_variants_sharing_raw_id_is_bounded():
+    import time
+    base = "x" * 30
+    rows = [row(i, f"100 {base}ab St", "P1" if i == 0 else f"Z{i}") for i in range(20000)]
+    rows += [row(20000 + i, f"100 {base}{chr(97 + i // 26 % 26)}{chr(97 + i % 26)}{chr(97 + i // 676)} St", "P1")
+             for i in range(350)]
+    t = time.time()
+    run(rows)
+    took = time.time() - t
+    print(f"amplification (shared id): {took:.1f}s")
+    assert took < 3
