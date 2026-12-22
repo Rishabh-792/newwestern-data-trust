@@ -137,7 +137,7 @@ def verify(item: dict, s: Suggestion) -> bool:
         return s.value is None
     if s.action == "merge":
         return bool(item.get("near_match"))
-    return s.action == "keep_separate"  # edit is never allowed for AI
+    return s.action == "keep_separate" and item["kind"] == "near_dup"  # edit is never allowed for AI
 
 
 def ai_city_fn(provider: str) -> Callable[[list[str], list[str]], dict[str, CityFix]]:

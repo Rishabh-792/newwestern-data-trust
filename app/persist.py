@@ -138,6 +138,7 @@ def _recompute(c, today, cause=None):
             decisions[(d["house_id"], d["field"])].append(
                 Decision(d["house_id"], d["field"], d["value"], d["fingerprint"], d["actor"]))
             human_item[(d["house_id"], d["field"])] = d["item_id"]
+    kind_of = {d["item_id"]: d["kind"] for d in decided}
     zips = {d["payload"]["raw_row"]: d["value"] for d in decided if d["kind"] == "zip" and d["value"]}
 
     rows, raw_ids, fixes, seeds = [], [], {}, []
@@ -180,8 +181,9 @@ def _recompute(c, today, cause=None):
                 continue
             method = h.methods.get(f) if h else None
             reason = why.get((hid, f)) or method or "house removed"
-            # actor is always derived from the method; a cause only sets item/batch/reason
-            ev = {"actor": "human" if method == "human" else "ai" if reason.startswith("ai:") else "rule",
+            # actor comes from the method, except changes a human ZIP / date-format / merge decision caused
+            by_human = method == "human" or kind_of.get((cause or {}).get("item_id")) in ("zip", "date_batch", "near_dup")
+            ev = {"actor": "human" if by_human else "ai" if reason.startswith("ai:") else "rule",
                   "reason": reason, "batch_id": latest,
                   "item_id": human_item.get((hid, f)) if method == "human" else None} | (cause or {})
             audit.append((hid, f, ev["actor"], Jsonb(ov.get(f)), Jsonb(nv.get(f)), ev["reason"], ev["batch_id"],
@@ -228,6 +230,8 @@ def decide(pool, item_id: int, action: str, value=None, actor: str = "human", to
     """The single writer of decisions. False when the item is not open (double POST, superseded, unknown)."""
     if action not in ("approve", "reject", "edit"):
         raise ValueError(f"unknown action {action!r}")
+    if action == "edit" and (value is None or not str(value).strip()):
+        raise ValueError("enter a value to save")
     with pool.connection() as c, c.transaction():
         c.execute(LOCK)
         it = c.execute("SELECT * FROM review_items WHERE id = %s FOR UPDATE", (item_id,)).fetchone()

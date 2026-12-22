@@ -60,7 +60,9 @@ async def lifespan(app: FastAPI):
     app.state.graph = rg.build_graph(
         saver, store, lambda i: PROVIDER.get(i) or default_provider(), p, load_item=app.state.load,
         save_suggestion=partial(persist.save_suggestion, p), decide_fn=app.state.decide, suggest_fn=_suggest)
-    if persist.landing_stats(p)["houses"] == 0:  # first boot: seed pre-imported; threads start when cards poll
+    with p.connection() as c:  # first boot only: a full rollback leaves batches, so decisions survive restarts
+        first_boot = not c.execute("SELECT EXISTS (SELECT 1 FROM batches) AS x").fetchone()["x"]
+    if first_boot:  # seed pre-imported; threads start when cards poll
         persist.reset_demo(p)
     yield
     p.close()

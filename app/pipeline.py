@@ -52,6 +52,7 @@ def _norm_row(idx: int, raw: dict, order: dict, today: date) -> NormRow | None:
                 (g("state") or "").upper(), None,
                 {"address": addr, "property_type": g("property_type"), "status": g("status")},
                 batch=int(raw.get("_batch") or 0))  # persist passes the batch id so newer imports win
+    r.fields["state"] = r.state
     issue = lambda f, kind, a, b, why: r.issues.append(FieldIssue(f, kind, a, b, why, idx))
     city_raw = raw.get("city") or ""
     city, how = canonical_city(city_raw, KNOWN_CITIES)
