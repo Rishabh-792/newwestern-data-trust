@@ -28,7 +28,7 @@ More examples are in [docs/build-notes.md](docs/build-notes.md).
 - A separate reviewer checked each task for spec compliance, then code quality, and sent findings back as fix rounds. A final whole-branch review by an Opus reviewer found four more bugs, all fixed with tests.
 - A security review plus a code review found the CPU denial of service, the uncapped POST bodies and the scorecard race.
 - A seed snapshot test pins every count in the cleaning summary, so any rule change shows as a diff. The Jaro-Winkler prefilter matched the exact function on about 600,000 random pairs.
-- A live Gemini call picked the right candidate on the 4347 Ash Ave price conflict, and `verify()` accepted it.
+- A live Gemini call on the 4347 Ash Ave price conflict returned one of the real candidates, and `verify()` accepted it. It picked 341,000, and the clean file says 322,000, so the human overrode it. The scorecard shows AI 0/1 on that single sample.
 - Browser checks of the deployed app at 375 px width and the htmx swaps.
 
 ## What I did without AI
