@@ -16,9 +16,14 @@ def row_key(r: dict) -> str:
 
 
 def _same(f: str, got, want) -> bool:
-    if got is None:
+    if got is None or want is None:
         return False
-    return float(got) == float(want) if f in ("list_price", "sqft", "beds", "baths") else str(got).strip() == str(want).strip()
+    if isinstance(got, (int, float)) or isinstance(want, (int, float)):
+        try:
+            return float(got) == float(want)
+        except (TypeError, ValueError):
+            return False
+    return str(got).strip() == str(want).strip()
 
 
 def score_against_truth(golden: dict, truth_rows: list[dict], house_of, *, messy_rows: list[dict],
@@ -60,11 +65,11 @@ def score_against_truth(golden: dict, truth_rows: list[dict], house_of, *, messy
 
     by_house = {hid[k]: t for k, t in truth.items()}
     scored = [(d, by_house[d["house_id"]]) for d in decided if d["house_id"] in by_house]
-    ai = {"ai_right": sum(d["ai_value"] is not None and float(d["ai_value"]) == float(t[d["field"]]) for d, t in scored),
-          "baseline_right": sum(float(d["baseline"]) == float(t[d["field"]]) for d, t in scored), "n": len(scored)}
+    ai = {"ai_right": sum(_same(d["field"], d["ai_value"], t[d["field"]]) for d, t in scored),
+          "baseline_right": sum(_same(d["field"], d["baseline"], t[d["field"]]) for d, t in scored), "n": len(scored)}
 
     return {
-        "dedupe": {"precision": tp / (tp + fp) if tp + fp else 1.0, "recall": tp / (tp + fn) if tp + fn else 1.0,
+        "dedupe": {"precision": tp / (tp + fp) if tp + fp else None, "recall": tp / (tp + fn) if tp + fn else None,
                    "tp": tp, "fp": fp, "fn": fn},
         "field_accuracy": acc,
         "placeholders_caught": {"caught": caught, "total": total},

@@ -26,3 +26,8 @@ Final: `pytest tests/test_scorecard.py -q` -> 4 passed. Full suite (TEST_DATABAS
 - Baseline "non-placeholder valid" uses reject_value (<10000, sentinels, negative), not the suspicious() outlier check.
 
 Files: app/scorecard.py, tests/test_scorecard.py, this report.
+
+## Fix round 1
+Changes (app/scorecard.py): `_same` now handles None and non-numeric values and is reused for ai_vs_precedence (no more float() crash); empty-denominator precision/recall return None.
+Tests added (tests/test_scorecard.py): test_seed_other_fields_and_placeholders (5 fields 30/30, placeholders 10/10); test_scorer_drops_when_cleaner_is_wrong (merge two houses -> fp>0, split a row -> fn>0, bad zip/placeholders in golden -> accuracy and caught drop); test_ai_vs_precedence_with_decided (Ash Ave ai 322000 vs baseline 341000, plus a None/city item -> ai_right 1, baseline_right 0, n 2); test_empty_run_has_no_pr.
+Command: `.venv/Scripts/python -m pytest tests/test_scorecard.py -q` -> `8 passed in 0.58s`

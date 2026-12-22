@@ -58,3 +58,46 @@ def test_after_ash_ave_edit_price_is_30_of_30(rows, truth):
 
 def test_no_decided_items(card):
     assert card["ai_vs_precedence"]["n"] == 0
+
+
+def test_seed_other_fields_and_placeholders(card):
+    acc = card["field_accuracy"]
+    assert all(acc[f] == {"correct": 30, "total": 30} for f in ("sqft", "beds", "baths", "zip", "city"))
+    assert card["placeholders_caught"] == {"caught": 10, "total": 10}
+
+
+def test_scorer_drops_when_cleaner_is_wrong(rows, truth):
+    res = run(rows, {}, {}, TODAY)
+    house_of = {row_key(rows[i]): h for i, h in res.row_house.items()}.get
+    keys = [row_key(t) for t in truth]
+    a, b = house_of(keys[0]), house_of(keys[1])
+    golden = {h.house_id: dict(h.values) for h in res.houses}
+    golden[b]["zip"] = "00000"
+    for g in golden.values():  # placeholders reaching golden
+        g["sqft"], g["list_price"] = 120, 12
+    merged = {i: (a if h == b else h) for i, h in res.row_house.items()}
+    c = score_against_truth(golden, truth, house_of, messy_rows=rows, row_house=merged)
+    assert c["dedupe"]["fp"] > 0 and c["dedupe"]["precision"] < 1
+    assert c["field_accuracy"]["list_price"]["correct"] < 30 and c["field_accuracy"]["zip"]["correct"] < 30
+    assert c["placeholders_caught"]["caught"] < 10
+    split = dict(res.row_house)
+    i = next(i for i, h in res.row_house.items() if h == a)
+    split[i] = "other"
+    c = score_against_truth(golden, truth, house_of, messy_rows=rows, row_house=split)
+    assert c["dedupe"]["fn"] > 0 and c["dedupe"]["recall"] < 1
+
+
+def test_ai_vs_precedence_with_decided(rows, truth):
+    res = run(rows, {}, {}, TODAY)
+    house_of = {row_key(rows[i]): h for i, h in res.row_house.items()}.get
+    ash = house_of(next(row_key(t) for t in truth if "4347 ash" in t["address"].lower()))
+    golden = {h.house_id: h.values for h in res.houses}
+    decided = [{"house_id": ash, "field": "list_price", "ai_value": 322000, "baseline": 341000},
+               {"house_id": ash, "field": "city", "ai_value": None, "baseline": None}]
+    c = score_against_truth(golden, truth, house_of, messy_rows=rows, row_house=res.row_house, decided=decided)
+    assert c["ai_vs_precedence"] == {"ai_right": 1, "baseline_right": 0, "n": 2}
+
+
+def test_empty_run_has_no_pr(truth):
+    c = score_against_truth({}, truth, lambda k: None, messy_rows=[], row_house={})
+    assert c["dedupe"]["precision"] is None and c["dedupe"]["recall"] is None
