@@ -101,8 +101,38 @@ class UploadLimit:
         await self.app(scope, counted, send)
 
 
+SECURITY_HEADERS = [  # style-src needs 'unsafe-inline' for the overview bar widths and htmx's indicator style
+    (b"content-security-policy", b"default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; "
+     b"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+     b"img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"same-origin"),
+    (b"strict-transport-security", b"max-age=31536000"),
+]
+
+
+class SecurityHeaders:
+    """Adds SECURITY_HEADERS to every HTTP response, the middleware's own refusals included."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def send_with_headers(msg):
+            if msg["type"] == "http.response.start":
+                msg["headers"] = [*msg.get("headers", []), *SECURITY_HEADERS]
+            await send(msg)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(UploadLimit)
+app.add_middleware(SecurityHeaders)  # added last, so it wraps UploadLimit's 403 and 413 too
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on
 # content hash on the stylesheet URL, so each deploy busts cached CSS

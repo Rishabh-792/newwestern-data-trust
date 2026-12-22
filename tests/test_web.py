@@ -317,3 +317,14 @@ def test_stylesheet_url_carries_content_version(pool, client):
 
     v = hashlib.sha1((Path(__file__).parent.parent / "app" / "static" / "style.css").read_bytes()).hexdigest()[:8]
     assert f'/static/style.css?v={v}"' in client.get("/").text  # a new deploy busts browsers' cached CSS
+
+
+def test_security_headers_on_pages_and_refusals(client):
+    for r in (client.get("/"), client.get("/static/style.css"),
+              client.post("/reset", headers={"Origin": "https://evil.example"}, follow_redirects=False)):
+        csp = r.headers["content-security-policy"]
+        assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp
+        assert "script-src 'self' https://cdn.jsdelivr.net" in csp  # htmx; no inline or eval scripts
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert r.headers["referrer-policy"] == "same-origin"
+        assert r.headers["x-frame-options"] == "DENY"

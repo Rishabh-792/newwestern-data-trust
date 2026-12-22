@@ -185,6 +185,7 @@ ZIP: ZIP+4 becomes 5 digits. A 4-digit ZIP is zero-padded in NJ, MA, CT, RI, NH,
 | Concurrent AI runs | 3 provider calls at once, 3 review-thread runs at once (non-blocking) |
 | Scorecard "Run" | once per 10 minutes per provider (claimed under a Postgres advisory lock) |
 | CSV export | cells starting `=`, `+`, `-`, `@`, tab or CR are prefixed with `'` |
+| Response headers | every response, refusals included, carries a Content-Security-Policy (scripts only from this site and the pinned htmx on jsDelivr, no framing), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and HSTS |
 
 The AI never writes a value that is not one of the candidates: suggestions pass `verify()` before they are stored or applied, an `edit` is never allowed from the AI, and everything in a prompt (addresses, cell values, past decisions) is treated as untrusted data.
 
