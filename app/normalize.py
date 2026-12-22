@@ -9,12 +9,15 @@ def clean_text(s):
     return " ".join(s.split()) or None if s else None
 
 
+_SOURCES = {
+    "county records": "county", "county": "county", "legacy": "legacy", "legacy system": "legacy",
+    "partner feed": "partner", "partner": "partner", "agent spreadsheet": "agent",
+    "agent listing": "agent", "agent": "agent", "manual entry": "manual", "manual": "manual",
+}
+
+
 def canonical_source(s):
-    t = s.lower()
-    for key in ("county", "legacy", "partner", "agent"):
-        if key in t:
-            return key
-    return "manual"
+    return _SOURCES.get(" ".join(s.lower().replace("_", " ").split()), "manual")
 
 
 _CITY_ALIASES = {"kansas cty": "Kansas City", "ft worth": "Fort Worth", "ft. worth": "Fort Worth"}
@@ -52,7 +55,7 @@ _WORDS = {
     "northeast": "ne", "northwest": "nw", "southeast": "se", "southwest": "sw",
     "first": "1st", "second": "2nd", "third": "3rd", "fourth": "4th", "fifth": "5th",
 }
-_UNIT = re.compile(r"(?:\b(?:apt|unit)\b|#)\s*([a-z0-9-]+)")
+_UNIT = re.compile(r"(?:\b(?:apt|unit)\b\.?\s*#?|#)\s*([a-z0-9-]+)")
 
 
 def address_key(address):

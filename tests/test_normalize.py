@@ -13,6 +13,7 @@ def test_source_aliases():
     assert canonical_source("Legacy System") == canonical_source("LEGACY") == "legacy"
     assert canonical_source("Partner Feed") == "partner"
     assert canonical_source("agent spreadsheet") == canonical_source("Agent Listing") == "agent"
+    assert canonical_source("subagent feed") == canonical_source("not county") == "manual"
     assert canonical_source("manual entry") == canonical_source("whatever") == "manual"
 
 
@@ -32,6 +33,7 @@ def test_address_key_suffix_and_unit():
     assert address_key("2765 walnut dr").street == "walnut dr"
     assert address_key("12 Oak St #2").unit == "2"
     assert address_key("12 Oak Street Apt 2") == address_key("12 Oak St #2")
+    assert len({address_key(f"12 Oak St {u}") for u in ("#2", "Apt #2", "Apt. 2", "Unit 2")}) == 1
     assert address_key("1525 Hickory Ln") != address_key("5235 Hickory Ln")
     assert address_key("9 North First Avenue") == address_key("9 N 1st Ave")
     assert len({address_key("1 A St"), address_key("1 a street")}) == 1
