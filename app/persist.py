@@ -79,6 +79,8 @@ def _import(c, filename, rows, today, ai_city):
     for b in c.execute("SELECT ai_fixes FROM batches WHERE active ORDER BY id"):
         fixes.update(b["ai_fixes"])
     known = {r["key"]: r["house_id"] for r in c.execute("SELECT key, house_id FROM house_addresses")}
+    # ponytail: the live AI city call runs under the global writer lock, so writers wait out LLM latency;
+    # upgrade: call ai_city on the unresolved strings before taking the lock
     summary = run(rows, known, {}, today, ai_city=_city_fn(fixes, ai_city)).summary  # this import alone
     order = learn_date_order([(r.get("listed_date") or "").strip() for r in rows])
     bid = c.execute("INSERT INTO batches (filename, row_hash_set, summary, date_order, ai_fixes) "
@@ -148,6 +150,7 @@ def _recompute(c, today, cause=None):
                 continue
             method = h.methods.get(f) if h else None
             reason = why.get((hid, f)) or method or "house removed"
+            # actor is always derived from the method; a cause only sets item/batch/reason
             ev = {"actor": "human" if method == "human" else "ai" if reason.startswith("ai:") else "rule",
                   "reason": reason, "batch_id": latest,
                   "item_id": human_item.get((hid, f)) if method == "human" else None} | (cause or {})
@@ -206,8 +209,12 @@ def decide(pool, item_id: int, action: str, value=None, actor: str = "human", to
                 raise ValueError("near-duplicates are merged (approve) or kept separate (reject)")
             v = "merge" if action == "approve" else "keep_separate"
         else:
-            v = {"approve": sug["value"] if sug and sug.get("value") is not None else p.get("baseline"),
+            # AI never writes a value outside the candidates: an unmatched suggestion falls back to the baseline
+            s = sug.get("value") if sug else None
+            v = {"approve": s if any(_same(s, o) for o in _options(p)) else p.get("baseline"),
                  "reject": p.get("baseline"), "edit": value}[action]
+            if kind == "date_batch" and v not in ("dmy", "mdy"):
+                return False  # nothing to apply: the item stays open
             v = _check(kind, v)
         c.execute("INSERT INTO decisions (item_id, house_id, field, value, fingerprint, actor, action) "
                   "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (item_id) DO NOTHING",
@@ -220,8 +227,21 @@ def decide(pool, item_id: int, action: str, value=None, actor: str = "human", to
         if kind == "date_batch" and v:
             c.execute("UPDATE batches SET date_order = date_order || jsonb_build_object(%s::text, %s::text) "
                       "WHERE id = %s", (p["separator"], v, it["batch_id"]))
-        _recompute(c, today or date.today(), {"actor": actor, "item_id": item_id, "reason": f"{actor}: {action}"})
+        _recompute(c, today or date.today(), {"item_id": item_id})
     return True
+
+
+def _options(p: dict) -> list:
+    return [c["value"] for c in p.get("candidates", [])] + p.get("options", [])
+
+
+def _same(a, b) -> bool:
+    if a is None or b is None:
+        return False
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return str(a) == str(b)
 
 
 def _check(kind, v):
@@ -304,7 +324,7 @@ def export_csv(pool) -> str:
 
 
 def _cell(v):
-    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v  # CSV formula injection
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v  # CSV formula injection
 
 
 def landing_stats(pool) -> dict:

@@ -15,7 +15,7 @@ from app.resolve import CONFLICT_FIELDS, REQUIRED, Decision, HouseResult, resolv
 from app.validate import FieldIssue, check_bounds, fix_zip, ratio_checks, reject_value, suspicious
 
 # ponytail: closed list taken from the seed; extend when new cities appear
-KNOWN_CITIES = ["Atlanta", "Fort Worth", "Kansas City", "Houston", "Dallas", "Memphis", "Indianapolis"]
+KNOWN_CITIES = ["Atlanta", "Fort Worth", "Kansas City", "Houston", "Dallas", "Memphis", "Indianapolis", "Newark", "Boston"]
 NUMERIC = ["list_price", "arv_estimate", "repair_estimate", "rent_estimate_monthly", "sqft", "lot_sqft",
            "beds", "baths", "year_built", "days_listed"]
 VALUE_FIELDS = ["list_price", "arv_estimate", "repair_estimate", "rent_estimate_monthly", "sqft", "lot_sqft"]

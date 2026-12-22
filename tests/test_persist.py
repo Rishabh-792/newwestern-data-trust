@@ -83,11 +83,54 @@ def test_human_decision_survives_higher_precedence_reimport(pool):
     partner_ash(pool, 341000, "R9001")  # same candidate set, now a 2-source majority for 341000
     assert golden(pool)[item["house_id"]]["values"]["list_price"] == 322000
     assert price_items(pool) == []
-    partner_ash(pool, 330000, "R9002")  # new conflicting value -> new review item
+    partner_ash(pool, 330000, "R9002")  # new conflicting value -> new review item, human value holds
     [new] = price_items(pool)
     assert new["id"] != item["id"] and new["house_id"] == item["house_id"]
-    assert 330000 in {c["value"] for c in new["payload"]["candidates"]}
-    assert golden(pool)[item["house_id"]]["values"]["list_price"] is None
+    assert 330000 in {c["value"] for c in new["payload"]["candidates"]} and new["payload"]["baseline"] == 322000
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 322000
+    assert persist.decide(pool, new["id"], "reject", None, today=TODAY)  # keep = keep the human value
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 322000
+
+
+
+def test_new_majority_does_not_override_human_value(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
+    rows = [f"R910{i},P030,4347 Ash Ave,Indianapolis,IN,46291,330000,{src}"
+            for i, src in enumerate(["Partner Feed", "agent spreadsheet", "manual entry"])]
+    persist.import_file(pool, "maj.csv", (HDR + "\n".join(rows) + "\n").encode(), TODAY)  # 3 of 5 sources
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 322000
+    [new] = price_items(pool)
+    assert new["house_id"] == item["house_id"] and new["payload"]["baseline"] == 322000
+
+def test_approve_takes_ai_suggestion_only_if_it_is_a_candidate(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
+    partner_ash(pool, 330000, "R9002")
+    [new] = price_items(pool)
+    persist.save_suggestion(pool, new["id"], {"action": "pick_value", "value": 330000}, "t")
+    assert persist.decide(pool, new["id"], "approve", None, today=TODAY)
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 330000
+
+
+def test_approve_ignores_suggestion_outside_candidates(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    persist.save_suggestion(pool, item["id"], {"action": "pick_value", "value": 1}, "t")
+    assert persist.decide(pool, item["id"], "approve", None, today=TODAY)
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 341000  # baseline, never 1
+
+
+def test_decide_audits_only_the_decided_field_as_human(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    n = len(q(pool, "SELECT 1 FROM audit_events"))
+    persist.decide(pool, item["id"], "edit", 322000, today=date(2026, 10, 1))  # new "today" flips future-date flags
+    ev = q(pool, "SELECT * FROM audit_events ORDER BY id")[n:]
+    assert len(ev) > 1  # date-driven changes happened alongside the decision
+    assert [(e["field"], e["actor"]) for e in ev if e["actor"] == "human"] == [("list_price", "human")]
 
 
 def test_rollback_restores_previous_golden(pool):
@@ -125,6 +168,7 @@ def test_export_csv_has_ai_corrected_and_house_id_columns(pool):
     assert all(r["history"] == f"/houses/{r['house_id']}" for r in rows)
     persist.import_file(pool, "x.csv", (HDR + "R1,P1,=HYPERLINK(1),Dallas,TX,75201,100000,county\n").encode(), TODAY)
     assert "'=HYPERLINK(1)" in persist.export_csv(pool)  # no formula injection into spreadsheets
+    assert [persist._cell(v) for v in ("\t=1", "\r=1", "-1", "ok", 5)] == ["'\t=1", "'\r=1", "'-1", "ok", 5]
 
 
 def test_quality_pct_counts_incomplete_and_open(pool):
@@ -155,6 +199,8 @@ def test_date_batch_zip_and_near_dup_decisions_apply(pool):
     by_addr = lambda: {g["values"]["address"]: g for g in golden(pool).values()}
     assert by_addr()["200 Oak St"]["values"]["listed_date"] is None
 
+    assert not persist.decide(pool, items["date_batch"]["id"], "approve", None, today=TODAY)  # nothing to approve
+    assert persist.get_item(pool, items["date_batch"]["id"])["status"] == "open"
     assert persist.decide(pool, items["date_batch"]["id"], "edit", "dmy", today=TODAY)
     assert by_addr()["200 Oak St"]["values"]["listed_date"] == "2026-06-05"
     assert persist.decide(pool, items["zip"]["id"], "edit", "75202", today=TODAY)
