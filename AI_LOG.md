@@ -40,7 +40,7 @@ Defects an AI implementer shipped and an AI reviewer caught (details in `DECISIO
 
 ## How output was verified
 
-- TDD: each task started with failing tests (RED) and ended with GREEN; the full suite (159 passed, 1 skipped at the last merge) runs on a real Postgres. Where an implementer skipped RED, the report said so and the reviewer noted it.
+- TDD: each task started with failing tests (RED) and ended with GREEN; the full suite (188 passed, 1 skipped at the final fix wave) runs on a real Postgres. Where an implementer skipped RED, the report said so and the reviewer noted it.
 - Per-task review: a separate reviewer checks spec compliance first, then code quality, and sends findings back as fix rounds (up to 5) until clean.
 - Security review plugin on commits, plus a floor-level security review and a code review at the checkpoint after the web UI. These found the CPU denial of service, the uncapped POST bodies, the substring source match and the scorecard race.
 - Randomized checks of the dedupe Jaro-Winkler prefilter against the exact function: about 600,000 pairs, 0 mismatches.

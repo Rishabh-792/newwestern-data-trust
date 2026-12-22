@@ -128,3 +128,27 @@ def test_a3_comments_capped_per_item(pool, client):
     r = client.post(f"/items/{it['id']}/comment", data={"body": "one more"}, headers={"HX-Request": "true"})
     assert "50 comments" in html.unescape(r.text)
     assert q(pool, "SELECT count(*) AS n FROM comments")[0]["n"] == 50
+
+
+def test_a3_reactivating_a_rolled_back_file_obeys_the_row_cap(pool, monkeypatch):
+    from app import reader
+
+    b1 = seed(pool)
+    persist.rollback(pool, b1, today=TODAY)
+    persist.import_file(pool, "x.csv", (HDR + "R1,P1,1 New St,Dallas,TX,75201,100000,Partner Feed\n").encode(), TODAY)
+    n = len(reader.read_csv(persist.SEED_FILE.read_bytes()))
+    monkeypatch.setattr(reader, "MAX_ROWS", n)  # the file alone fits; with the 1 active row it does not
+    with pytest.raises(reader.ImportProblem):
+        seed(pool)
+    assert q(pool, "SELECT active FROM batches WHERE id = %s", b1) == [{"active": False}]
+
+
+def test_a3_comment_cap_is_one_conditional_insert(pool, monkeypatch):
+    seed(pool)
+    it = price_items(pool)[0]
+    monkeypatch.setattr(persist, "MAX_COMMENTS", 3)
+    for i in range(3):
+        persist.add_comment(pool, it["id"], f"c{i}")
+    with pytest.raises(ValueError):
+        persist.add_comment(pool, it["id"], "c3")
+    assert q(pool, "SELECT count(*) AS n FROM comments")[0]["n"] == 3

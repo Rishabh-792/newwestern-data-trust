@@ -96,3 +96,9 @@ What breaks first at 1,000 users:
 3. The AI budget. 300 calls a day is spent in minutes, after which the AI says nothing and everyone gets rules-only review. Fix: a paid key and per-user budgets.
 4. Neon free storage and compute hours. The audit trail only grows, and checkpoints are written per thread.
 5. Cold starts and the small free instance: the first click after idle takes up to a minute.
+
+Known drift from the spec:
+
+- The item timeline does not link to LangSmith traces; traces are in the LangSmith project (see README).
+- A city the AI could not resolve stays a count in the summary; it does not open a review item.
+- Seed suggestions start when a card first polls, not precomputed at seed time.

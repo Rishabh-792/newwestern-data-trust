@@ -104,14 +104,15 @@ def _seed_hash_set() -> str:
 def _import(c, filename, rows, today, ai_city):
     hashes, hash_set = _hashes(rows)
     old = c.execute("SELECT id, active FROM batches WHERE row_hash_set = %s", (hash_set,)).fetchone()
+    if not old or not old["active"]:  # a new batch or a reactivation adds rows: the cap covers both, before any write
+        active = c.execute("SELECT count(*) AS n FROM raw_rows r JOIN batches b ON b.id = r.batch_id WHERE b.active").fetchone()["n"]
+        if active + len(rows) > reader.MAX_ROWS:  # every recompute replays all active rows
+            raise ImportProblem(f"Too many rows: the workspace holds {active:,} and the limit is {reader.MAX_ROWS:,}. Roll back an import first.")
     if old:  # identical file: same batch; re-importing a rolled-back file brings it back
         if not old["active"]:
             c.execute("UPDATE batches SET active = true WHERE id = %s", (old["id"],))
             _recompute(c, today, {"batch_id": old["id"], "reason": f"re-import of {filename}"})
         return old["id"]
-    active = c.execute("SELECT count(*) AS n FROM raw_rows r JOIN batches b ON b.id = r.batch_id WHERE b.active").fetchone()["n"]
-    if active + len(rows) > reader.MAX_ROWS:  # the cap is on the whole workspace: every recompute replays all active rows
-        raise ImportProblem(f"Too many rows: the workspace holds {active:,} and the limit is {reader.MAX_ROWS:,}. Roll back an import first.")
     fixes = {}
     for b in c.execute("SELECT ai_fixes FROM batches WHERE active ORDER BY id"):
         fixes.update(b["ai_fixes"])
@@ -296,9 +297,10 @@ def _check(kind, v):
 def add_comment(pool, item_id: int, body: str) -> None:
     if body and body.strip():
         with pool.connection() as c:
-            if c.execute("SELECT count(*) AS n FROM comments WHERE item_id = %s", (item_id,)).fetchone()["n"] >= MAX_COMMENTS:
+            if not c.execute("INSERT INTO comments (item_id, body) SELECT %s, %s "  # one statement: no check-then-insert race
+                             "WHERE (SELECT count(*) FROM comments WHERE item_id = %s) < %s",
+                             (item_id, body.strip(), item_id, MAX_COMMENTS)).rowcount:
                 raise ValueError(f"This item already has {MAX_COMMENTS} comments.")
-            c.execute("INSERT INTO comments (item_id, body) VALUES (%s, %s)", (item_id, body.strip()))
 
 
 def save_suggestion(pool, item_id: int, suggestion: dict | None, thread_id: str) -> None:
