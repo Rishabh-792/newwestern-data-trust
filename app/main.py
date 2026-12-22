@@ -4,12 +4,13 @@ from datetime import date
 from itertools import groupby
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from app import persist
+from app import evalrun, persist
+from app.ai import available_providers
 from app.db import get_pool, init_db
 from app.reader import ImportProblem
 from app.scorecard import row_key, score_against_truth
@@ -106,7 +107,29 @@ def landing(request: Request, error: str | None = None, status: int = 200):
     src = s["sources"]
     worst = max(src, key=lambda k: src[k]["fixed_share"] + src[k]["rejected_share"], default=None)
     return templates.TemplateResponse(request, "landing.html", {
-        "s": s, "worst": worst, "card": scorecard(), "error": error}, status_code=status)
+        "s": s, "worst": worst, "card": scorecard(), "error": error,
+        "runs": evalrun.latest_runs(pool()), "providers": [*available_providers(), "none"]}, status_code=status)
+
+
+_running: set[str] = set()  # ponytail: per process; a second worker could start a duplicate run
+
+
+def _eval_job(provider: str, seed: int):
+    try:
+        evalrun.run_and_save(pool(), provider, seed)
+    finally:
+        _running.discard(provider)
+
+
+@app.post("/scorecard/run")
+def scorecard_run(request: Request, tasks: BackgroundTasks, provider: str = Form()):
+    if provider not in [*available_providers(), "none"]:
+        return landing(request, "Unknown or unconfigured provider.", 400)
+    if provider in _running or evalrun.too_soon(pool(), provider):
+        return landing(request, f"{provider} was already run: once per 10 minutes per provider.", 429)
+    _running.add(provider)
+    tasks.add_task(_eval_job, provider, evalrun.next_seed(pool(), provider))
+    return _back("/")
 
 
 @app.get("/", response_class=HTMLResponse)
