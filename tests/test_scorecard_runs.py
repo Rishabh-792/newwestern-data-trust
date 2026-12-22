@@ -24,7 +24,9 @@ def test_run_button_rate_limited(pool, client):
     r = client.post("/scorecard/run", data={"provider": "none"})
     assert r.status_code == 429 and "once per 10 minutes" in r.text and _n(pool, "scorecard_runs") == 2
     with pool.connection() as c:  # age the cache past the window: allowed again
-        c.execute("UPDATE scorecard_runs SET created_at = %s", (datetime.now(timezone.utc) - timedelta(minutes=11),))
+        old = datetime.now(timezone.utc) - timedelta(minutes=11)
+        c.execute("UPDATE scorecard_runs SET created_at = %s", (old,))
+        c.execute("UPDATE scorecard_claims SET claimed_at = %s", (old,))
     assert client.post("/scorecard/run", data={"provider": "none"}, follow_redirects=False).status_code == 303
     assert _n(pool, "scorecard_runs") == 4
 
@@ -37,3 +39,28 @@ def test_landing_lists_cached_runs(pool, client):
     client.post("/scorecard/run", data={"provider": "none"})
     page = client.get("/").text
     assert "Cached provider runs" in page and "unprotected" in page and "How computed" in page
+
+
+def test_concurrent_claims_yield_one_winner(pool):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app import evalrun
+
+    with ThreadPoolExecutor(8) as ex:
+        wins = list(ex.map(lambda _: evalrun.claim(pool, "gemini"), range(8)))
+    assert wins.count(True) == 1
+    assert evalrun.claim(pool, "grok") is True  # other providers are independent
+
+
+def test_failed_job_still_rate_limits(pool, client, monkeypatch):
+    from app import evalrun
+
+    def boom(*a, **k):
+        raise RuntimeError("db hiccup")
+    monkeypatch.setattr(evalrun, "run_eval", boom)
+    try:
+        client.post("/scorecard/run", data={"provider": "none"}, follow_redirects=False)
+    except RuntimeError:
+        pass  # TestClient re-raises background errors
+    assert _n(pool, "scorecard_runs") == 0
+    assert client.post("/scorecard/run", data={"provider": "none"}).status_code == 429

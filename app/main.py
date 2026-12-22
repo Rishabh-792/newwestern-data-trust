@@ -111,24 +111,13 @@ def landing(request: Request, error: str | None = None, status: int = 200):
         "runs": evalrun.latest_runs(pool()), "providers": [*available_providers(), "none"]}, status_code=status)
 
 
-_running: set[str] = set()  # ponytail: per process; a second worker could start a duplicate run
-
-
-def _eval_job(provider: str, seed: int):
-    try:
-        evalrun.run_and_save(pool(), provider, seed)
-    finally:
-        _running.discard(provider)
-
-
 @app.post("/scorecard/run")
 def scorecard_run(request: Request, tasks: BackgroundTasks, provider: str = Form()):
     if provider not in [*available_providers(), "none"]:
         return landing(request, "Unknown or unconfigured provider.", 400)
-    if provider in _running or evalrun.too_soon(pool(), provider):
+    if not evalrun.claim(pool(), provider):
         return landing(request, f"{provider} was already run: once per 10 minutes per provider.", 429)
-    _running.add(provider)
-    tasks.add_task(_eval_job, provider, evalrun.next_seed(pool(), provider))
+    tasks.add_task(evalrun.run_and_save, pool(), provider, evalrun.next_seed(pool(), provider))
     return _back("/")
 
 

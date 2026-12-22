@@ -37,10 +37,18 @@ def latest_runs(pool) -> list[dict]:
                          "FROM scorecard_runs ORDER BY provider, protected DESC, created_at DESC, id DESC").fetchall()
 
 
-def too_soon(pool, provider: str, minutes: int = 10) -> bool:
-    with pool.connection() as c:
-        return c.execute("SELECT max(created_at) > now() - make_interval(mins => %s) AS hot FROM scorecard_runs "
-                         "WHERE provider = %s", (minutes, provider)).fetchone()["hot"] is True
+def claim(pool, provider: str, minutes: int = 10) -> bool:
+    """Atomically take the provider's 10-minute slot, before any AI work. A failed run keeps the slot."""
+    with pool.connection() as c, c.transaction():
+        c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (provider,))  # serialises workers too
+        hot = c.execute("SELECT greatest((SELECT max(claimed_at) FROM scorecard_claims WHERE provider = %s), "
+                        "(SELECT max(created_at) FROM scorecard_runs WHERE provider = %s)) "
+                        "> now() - make_interval(mins => %s) AS hot", (provider, provider, minutes)).fetchone()["hot"]
+        if hot:
+            return False
+        c.execute("INSERT INTO scorecard_claims VALUES (%s, now()) "
+                  "ON CONFLICT (provider) DO UPDATE SET claimed_at = now()", (provider,))
+        return True
 
 
 def next_seed(pool, provider: str) -> int:

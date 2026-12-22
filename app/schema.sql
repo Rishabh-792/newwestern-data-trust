@@ -35,3 +35,4 @@ CREATE TABLE IF NOT EXISTS scorecard_runs (
     id serial PRIMARY KEY, provider text NOT NULL, seed int, results jsonb NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now());
 ALTER TABLE scorecard_runs ADD COLUMN IF NOT EXISTS protected bool NOT NULL DEFAULT true;
+CREATE TABLE IF NOT EXISTS scorecard_claims (provider text PRIMARY KEY, claimed_at timestamptz NOT NULL);
