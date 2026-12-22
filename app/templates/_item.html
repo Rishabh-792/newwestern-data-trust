@@ -34,16 +34,16 @@
 
   {% if it.kind in ("price", "physical") %}
   <div class="tiles">
-    {% for c in it.candidates %}
+    {% for c in it.candidates[:10] %}
     {% call decide(it.id, "edit", c.value) %}<button class="tile" aria-label="Use this: {{ c.value | num }} from {{ c.source }}">
       <span class="tile-val">{{ c.value | num }}</span><span class="tile-src">{{ c.source }}</span></button>{% endcall %}
     {% endfor %}
-    {% for v in it.rejected or [] %}<div class="tile is-rejected"><s class="tile-val">{{ v | num }}</s><span class="tile-src">Rejected placeholder</span></div>{% endfor %}
+    {% for v in (it.rejected or [])[:10] %}<div class="tile is-rejected"><s class="tile-val">{{ v | num }}</s><span class="tile-src">Rejected placeholder</span></div>{% endfor %}
   </div>
   <p class="note">Rule baseline (majority, then source precedence): <strong>{{ it.baseline | num }}</strong></p>
   {% elif it.kind == "zip" %}
   <p>The source sent <strong>{{ it.zip or "nothing" }}</strong>, which matches several ZIPs in this city.</p>
-  <div class="tiles">{% for o in it.options %}
+  <div class="tiles">{% for o in it.options[:10] %}
     {% call decide(it.id, "edit", o) %}<button class="tile" aria-label="Use this: ZIP {{ o }}"><span class="tile-val">{{ o }}</span></button>{% endcall %}
   {% endfor %}</div>
   {% elif it.kind == "near_dup" %}
@@ -51,7 +51,7 @@
   <p class="note">{{ it.reason }}</p>
   {% elif it.kind == "date_batch" %}
   <p>{{ it.rows | length }} dates using "{{ it.separator }}" read either way (like 04{{ it.separator }}05). Pick how this file writes dates.</p>
-  <div class="tiles">{% for o in it.options %}{% set lbl = dates.get(o, (o, "")) %}
+  <div class="tiles">{% for o in it.options[:10] %}{% set lbl = dates.get(o, (o, "")) %}
     {% call decide(it.id, "edit", o) %}<button class="tile" aria-label="Use this: {{ lbl[0] }}"><span class="tile-val">{{ lbl[0] }}</span><span class="tile-src">{{ lbl[1] }}</span></button>{% endcall %}
   {% endfor %}</div>
   {% endif %}

@@ -12,6 +12,7 @@
   <div class="cards" aria-live="polite">
     {% for house_id, items in houses %}{% for it in items %}{% include "_item.html" %}{% endfor %}{% endfor %}
   </div>
+  {% if next_page %}<p><a href="/queue?page={{ next_page }}">Next</a></p>{% endif %}
 {% endif %}
 </div>
 {% endblock %}

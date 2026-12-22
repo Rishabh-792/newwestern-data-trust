@@ -75,7 +75,9 @@ _SYSTEM = (
 
 
 def _call(provider: str, schema: type[BaseModel], user: str):
-    """Parsed schema instance, or None on parse error / exception."""
+    """Parsed schema instance, or None on parse error / exception / oversized prompt (no call, no spend)."""
+    if len(user) > 20_000:
+        return None
     try:
         with _SEM:
             out = get_structured_model(provider, schema).invoke([("system", _SYSTEM), ("human", user)])

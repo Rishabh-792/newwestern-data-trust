@@ -111,7 +111,7 @@ def run(rows: list[dict], known: dict[str, str], decisions: dict[tuple[str, str]
             if s in unresolved and fx.city in KNOWN_CITIES and levenshtein(s.lower(), fx.city.lower()) <= 2:
                 for r in unresolved[s]:
                     r.city = r.fields["city"] = fx.city
-                    r.issues.append(FieldIssue("city", "fixed", s, fx.city, f"ai: {fx.reason}", r.idx))
+                    r.issues.append(FieldIssue("city", "fixed", s, fx.city, "ai: city spelling", r.idx))
                     ai_rows.add(r.idx)
 
     # suspicious values stay but cannot outvote clean ones

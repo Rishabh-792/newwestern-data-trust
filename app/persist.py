@@ -16,13 +16,16 @@ from psycopg.types.json import Jsonb
 from app.ai import CityFix, spend
 from app.normalize import learn_date_order, parse_date
 from app.pipeline import KNOWN_CITIES, date_batch_seeds, run
-from app.reader import read_csv
+from app import reader
+from app.reader import ImportProblem, read_csv
 from app.resolve import Decision, fingerprint
 
 SEED_FILE = Path(__file__).resolve().parent.parent / "data" / "messy-properties.csv"
 APP_TABLES = "batches, raw_rows, houses, house_addresses, golden, review_items, decisions, comments, audit_events"
 # ponytail: one global writer lock; per-house locks if concurrent imports ever matter
 LOCK = "SELECT pg_advisory_xact_lock(4242)"
+MAX_COMMENTS = 50
+PAGE = 100  # queue and house pages list at most this many items / events
 ROW_KEYS = ("row", "rows", "row_a", "row_b")  # global row positions shift between recomputes: not identity
 
 
@@ -62,7 +65,8 @@ def _ask_ai_city(pool, rows, today, live, stored=()):
         return None
     sent = []
     run(rows, {}, {}, today, ai_city=lambda strings, known: sent.extend(strings) or {})  # pure: which cities are unresolved
-    miss = [s for s in sent if s not in stored]
+    # longer than the longest known city + 2 edits cannot verify: never sent
+    miss = [s for s in sent if s not in stored and len(s) <= 14]
     try:
         if not miss or not spend(pool):
             return None
@@ -106,6 +110,9 @@ def _import(c, filename, rows, today, ai_city):
             c.execute("UPDATE batches SET active = true WHERE id = %s", (old["id"],))
             _recompute(c, today, {"batch_id": old["id"], "reason": f"re-import of {filename}"})
         return old["id"]
+    active = c.execute("SELECT count(*) AS n FROM raw_rows r JOIN batches b ON b.id = r.batch_id WHERE b.active").fetchone()["n"]
+    if active + len(rows) > reader.MAX_ROWS:  # the cap is on the whole workspace: every recompute replays all active rows
+        raise ImportProblem(f"Too many rows: the workspace holds {active:,} and the limit is {reader.MAX_ROWS:,}. Roll back an import first.")
     fixes = {}
     for b in c.execute("SELECT ai_fixes FROM batches WHERE active ORDER BY id"):
         fixes.update(b["ai_fixes"])
@@ -299,6 +306,8 @@ def _check(kind, v):
 def add_comment(pool, item_id: int, body: str) -> None:
     if body and body.strip():
         with pool.connection() as c:
+            if c.execute("SELECT count(*) AS n FROM comments WHERE item_id = %s", (item_id,)).fetchone()["n"] >= MAX_COMMENTS:
+                raise ValueError(f"This item already has {MAX_COMMENTS} comments.")
             c.execute("INSERT INTO comments (item_id, body) VALUES (%s, %s)", (item_id, body.strip()))
 
 
@@ -344,9 +353,11 @@ def get_item(pool, item_id: int) -> dict | None:
                 "gen": _gen(c), "comments": comments, "decision": decision}
 
 
-def house_history(pool, house_id: str) -> list[dict]:
+def house_history(pool, house_id: str, page: int = 1) -> list[dict]:
+    """One PAGE+1 slice of the house's audit events (the extra row says a next page exists)."""
     with pool.connection() as c:
-        return c.execute("SELECT * FROM audit_events WHERE house_id = %s ORDER BY id", (house_id,)).fetchall()
+        return c.execute("SELECT * FROM audit_events WHERE house_id = %s ORDER BY id LIMIT %s OFFSET %s",
+                         (house_id, PAGE + 1, page * PAGE - PAGE)).fetchall()
 
 
 def export_csv(pool) -> str:
@@ -396,12 +407,20 @@ def golden_status(pool) -> list[tuple[str, str]]:
             "FROM golden g ORDER BY s DESC, house_id")]
 
 
-def item_ids(pool, house_id: str | None = None) -> list[int]:
-    """Open items (the queue), or every item of one house (its history page)."""
+def item_ids(pool, house_id: str | None = None, page: int | None = None) -> list[int]:
+    """Open items (the queue), or every item of one house (its history page). page=N: one PAGE+1 slice (the extra
+    id says a next page exists)."""
     with pool.connection() as c:
         q = ("SELECT id FROM review_items WHERE status = 'open' ORDER BY house_id NULLS FIRST, id" if house_id is None
              else "SELECT id FROM review_items WHERE house_id = %(h)s ORDER BY id")
-        return [r["id"] for r in c.execute(q, {"h": house_id})]
+        if page:
+            q += " LIMIT %(n)s OFFSET %(o)s"
+        return [r["id"] for r in c.execute(q, {"h": house_id, "n": PAGE + 1, "o": (page or 1) * PAGE - PAGE})]
+
+
+def open_count(pool) -> int:
+    with pool.connection() as c:
+        return c.execute("SELECT count(*) AS n FROM review_items WHERE status = 'open'").fetchone()["n"]
 
 
 def golden_row(pool, house_id: str) -> dict | None:

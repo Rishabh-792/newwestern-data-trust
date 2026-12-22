@@ -188,6 +188,7 @@ The app is server-rendered. htmx polls a card while its AI step runs. All state,
 - Imports run under one global writer lock, so concurrent uploads queue.
 - Render free: cold start up to a minute after idle, and the keep-warm ping reduces but does not remove it. Set `DATABASE_URL` on Render to the direct (unpooled) Postgres URL.
 - If LangSmith is on an AWS-region account, set `LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com`, or the trace upload is refused with 403.
+- When `LANGSMITH_*` is set, uploaded rows and AI prompts are traced to LangSmith. Leave it unset to keep them local.
 - Hosting cost is $0. See `DECISION_LOG.md` for what breaks first at 1,000 users.
 
 ## Files

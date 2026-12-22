@@ -36,5 +36,6 @@
   {% endfor %}
 </ol>
 {% else %}<p class="note">No changes recorded yet.</p>{% endif %}
+{% if next_page %}<p><a href="/houses/{{ house_id }}?page={{ next_page }}">Next</a></p>{% endif %}
 </div>
 {% endblock %}

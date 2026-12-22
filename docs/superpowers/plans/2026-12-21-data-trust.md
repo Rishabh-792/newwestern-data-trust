@@ -19,7 +19,7 @@
 - AI never writes a value that is not among the candidate values (review suggestions) or the closed city list (spelling fallback). AI never fills physical facts.
 - Every change to a golden field writes an `audit_events` row: actor `rule|ai|human`, field, from, to, reason, batch_id, created_at.
 - No real personal data. Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
-- Tests: `cd /d/Projects/newwestern-data-trust && python -m pytest -q`. DB tests use `TEST_DATABASE_URL` and are skipped with a visible reason when it is unset. Local DB: `docker run -d --name ndt-pg -e POSTGRES_PASSWORD=pg -p 55432:5432 postgres:16` → `TEST_DATABASE_URL=postgresql://postgres:pg@localhost:55432/postgres`.
+- Tests: `cd /d/Projects/newwestern-data-trust && python -m pytest -q`. DB tests use `TEST_DATABASE_URL` and are skipped with a visible reason when it is unset. Local DB: `docker run -d --name ndt-pg -e POSTGRES_PASSWORD=<password> -p 55432:5432 postgres:16` → `TEST_DATABASE_URL=postgresql://postgres:<password>@localhost:55432/postgres`.
 - LangSmith off in tests (`LANGSMITH_TRACING` unset in `tests/conftest.py`).
 - Mobile: every page usable at 375 px wide (stacked cards, no horizontal scroll).
 
