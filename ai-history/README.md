@@ -3,8 +3,10 @@
 Index of the AI-assisted work behind this project.
 
 - `00-planning-qa.md`: planning Q&A from before the build clock started.
-- Build transcript: to be exported.
-- LangSmith trace screenshots and share links: to be added.
+- Build transcript: the exported Claude Code session that built the app (subagent dispatches, review rounds, fix rounds). The build ledger and task briefs are not copied here; `DECISION_LOG.md` and `AI_LOG.md` summarize the decisions and the review findings.
+- LangSmith traces of the in-product AI calls, project `data-trust` on aws.smith.langchain.com.
+  - Public share link: `<TRACE SHARE LINK, filled by the controller>`
+  - Screenshots: `<filled by the controller>`
 
 ## Live AI smoke (Task 8b, 2026-12-21)
 
