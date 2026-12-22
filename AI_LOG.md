@@ -46,5 +46,5 @@ I would not trust AI to decide what counts as a duplicate house, which source to
 
 - Planning Q&A: [ai-history/00-planning-qa.md](ai-history/00-planning-qa.md)
 - Claude Code build transcript: [ai-history/claude-code-transcript.md](ai-history/claude-code-transcript.md)
-- LangSmith project `data-trust` on aws.smith.langchain.com: share link added at submission.
+- LangSmith, project `data-trust`: [public thread for review item 10](https://aws.smith.langchain.com/public/9d1dd611-6818-44c6-a9a7-b54b101e6391/t), showing gather, then the Gemini suggestion, verify, and the human decision.
 - Index and notes: [ai-history/README.md](ai-history/README.md)
