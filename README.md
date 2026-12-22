@@ -1,14 +1,19 @@
 # Property Data Trust
 
-A web app that takes messy property CSVs (several sources, inconsistent spellings, placeholder values, duplicate houses), cleans them with explicit rules, and produces one golden record per house. Cases the rules cannot settle go to a human review queue, where an AI (Gemini or Grok through LangChain) suggests an answer the human accepts or overrides. Every change is audited, imports can be rolled back, and a scorecard measures the cleaner against known truth.
+For a data manager who gets messy property CSVs from several sources: it cleans them with explicit rules, shows what it changed, and sends the doubtful cases to a human.
 
-Live: https://data-trust.onrender.com (Render free tier: the first visit after idle can take up to a minute)
+**Live URL:** https://data-trust.onrender.com (Render free tier: the first visit after idle can take up to a minute)
+**Track:** 3, Messy Property Data
+**Video walkthrough:** Link added at submission
+**Repo:** https://github.com/Rishabh-792/newwestern-data-trust
 
-Stack: FastAPI, Jinja2 and htmx, Postgres, LangChain, LangGraph, LangSmith. Repo: github.com/Rishabh-792/newwestern-data-trust
+There is no demo login. The app is open, by design.
 
-Render's free tier sleeps after idle time. The first request after a sleep can take up to a minute. A GitHub Actions workflow (`.github/workflows/keepwarm.yml`) pings `/health` every 10 minutes, but the first click can still be slow.
+## The problem
 
-## 30-second tour
+Five sources send listing data: county records, a partner feed, an agent spreadsheet, a legacy system and manual entry. The same house appears several times with different prices, cities are spelled many ways, ZIPs are missing or cut short, and some values are placeholders. Nobody trusts the data. This app turns the messy file into one golden record per house, with a record of what was fixed, what was flagged and what a human still has to decide.
+
+## What I built
 
 1. Landing page: the quality % (see formula below), the import history, the per-source error shares, and the scorecard panel against the 30 known-clean houses.
 2. `/queue`: one card per house with its open decisions. Each card shows the candidate values, the AI suggestion and its reasoning timeline, and past decisions the AI was shown. Accept, pick another candidate, edit, or comment. Reload and the thread is still there.
@@ -17,7 +22,55 @@ Render's free tier sleeps after idle time. The first request after a sleep can t
 5. Upload another CSV (needs columns `address, city, state, list_price, source`), then roll the batch back or press Reset to return to the seed.
 6. Landing page, "Run" buttons: score the cleaner against synthetic corrupted data per AI provider.
 
-## Run locally
+The review queue uses an AI (Gemini or Grok through LangChain) to suggest an answer that the human accepts or overrides. Every change is audited, imports can be rolled back, and a scorecard measures the cleaner against known truth.
+
+## Key decisions
+
+Full list in [DECISION_LOG.md](DECISION_LOG.md). The top three:
+
+1. House identity is the address only. `id` is reused across addresses, and 90 seed houses copy a clean house's attributes onto a new street, so matching on attributes merges distinct houses.
+2. The AI only picks among the candidates the data already holds, and `verify()` checks every suggestion. A human stays the authority.
+3. The golden table is a recompute from active batches, human decisions and house links. Rollback is "mark the batch inactive and recompute".
+
+## Architecture
+
+Stack: FastAPI, Jinja2 and htmx, Postgres, LangChain, LangGraph, LangSmith. Hosting: Render free web service (one uvicorn worker) and Neon free Postgres (direct URL). Monthly cost: $0. Postgres is needed because the LangGraph checkpointer and store need it. Render deploys on every push to `master` through `.github/workflows/render-deploy.yml`.
+
+```
+CSV upload (<= 5 MB, <= 20,000 rows)
+   |
+   v
+import        read_csv: encoding, binary check, required columns, row and cell caps
+   |
+   v
+normalize     source alias, city (alias -> known list -> difflib 0.85 -> AI), address key, numbers, dates, ZIP
+   |
+   v
+validate      reject (nulled, audited) | suspicious (shown, out of the vote) | quarantine rows with no address
+   |
+   v
+dedupe        block (state, city, number, unit) -> address key -> house_id; near match -> review item
+   |
+   v
+resolve       majority of sources -> else precedence (location, estimates, market status) -> else review item
+   |                                                 ^ human decisions replay by house + field + candidate fingerprint
+   v
+golden        recomputed from active batches + decisions + house links; audit event per change
+   |
+   +--> review queue: one card per house
+          |
+          v
+        LangGraph thread per item (thread_id = item)
+          gather (past decisions) -> suggest (AI, budgeted) -> verify -> wait for human (interrupt) -> apply -> decide()
+          |            |
+          |            +-- LangGraph Postgres store: memory of past human decisions, cited back into the prompt
+          +-- PostgresSaver checkpointer: threads survive a redeploy and resume
+          LangSmith traces each model call
+```
+
+The app is server-rendered. htmx polls a card while its AI step runs. All state, including the LangGraph checkpoints and store, lives in one Postgres database through one connection pool.
+
+## Running locally
 
 Python 3.13 and Docker.
 
@@ -36,14 +89,35 @@ On first boot with an empty database the app imports `data/messy-properties.csv`
 
 ```
 export TEST_DATABASE_URL=postgresql://<user>:<password>@localhost:55432/<a database used only for tests>
-pytest
+python -m pytest -q
 ```
 
 Tests truncate tables, so point `TEST_DATABASE_URL` at a throwaway database, not the app's. Tests that need the database skip when it is unset. If you run test sessions in parallel, give each its own database (a shared one deadlocked in our runs). The live AI test calls a real provider and is skipped unless you set `RUN_LIVE_AI=1` and a key:
 
 ```
-RUN_LIVE_AI=1 pytest tests/test_ai_live.py
+RUN_LIVE_AI=1 python -m pytest tests/test_ai_live.py
 ```
+
+The final suite is 201 passed, 1 skipped. The skipped test is the live-AI smoke, which runs only with `RUN_LIVE_AI=1`. The tests cover normalization, validation, dedupe, resolution and decision replay, the pipeline against the seed (a snapshot of every count), the web routes and their limits, the AI wrapper and `verify()`, the scorecard and the corruptor.
+
+## AI usage
+
+See [AI_LOG.md](AI_LOG.md) for the tools, the prompts that mattered, where the AI was wrong and how output was verified. The exported history is indexed in [ai-history/README.md](ai-history/README.md). Overflow notes are in [docs/build-notes.md](docs/build-notes.md). The approved design and plan are in `docs/superpowers/`.
+
+## Known limitations
+
+- One uvicorn worker. Review threads, provider choice and the run caps are per process, and the seed import at first boot assumes a single process.
+- The public demo has no login. The only protection is the Origin check, which stops a cross-site form from wiping data. Anyone who reaches the URL can upload, decide, reset or roll back. Treat the demo data as shared and disposable.
+- Storage can fill: the audit ledger only grows. `POST /reset` wipes imports and review state and recovers.
+- Imports run under one global writer lock, so concurrent uploads queue.
+- Render free: cold start up to a minute after idle, and the keep-warm ping reduces but does not remove it. Set `DATABASE_URL` on Render to the direct (unpooled) Postgres URL.
+- Deploys: every push to `master` runs `.github/workflows/render-deploy.yml`, which starts a Render deploy through the Render API. It needs the repository secret `RENDER_API_KEY`.
+- If LangSmith is on an AWS-region account, set `LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com`, or the trace upload is refused with 403.
+- When `LANGSMITH_*` is set, uploaded rows and AI prompts are traced to LangSmith. Leave it unset to keep them local.
+- Hosting cost is $0. See [DECISION_LOG.md](DECISION_LOG.md) for what breaks first at 1,000 users.
+- No login, no multi-worker scaling, no keyboard browsing of the parcel grid, and no LangSmith trace links on the item timeline. These were cut on purpose; see [DECISION_LOG.md](DECISION_LOG.md).
+- The AI city fix is only as good as the known-city list. A city it cannot resolve stays a count in the summary and does not open a review item.
+- Held-out typos still let some wrong values through in unprotected runs (see the scorecard section and [docs/build-notes.md](docs/build-notes.md)).
 
 ## Rules and thresholds
 
@@ -142,59 +216,4 @@ The AI never writes a value that is not one of the candidates: suggestions pass 
 - Results are cached per (provider, seed, protected) in Postgres. A CLI (`scripts/score.py`) writes them; the Run button does the same, rate limited.
 - The AI is compared with a plain difflib baseline on held-out city typos.
 
-Final numbers are in `DECISION_LOG.md`.
-
-## Architecture
-
-```
-CSV upload (<= 5 MB, <= 20,000 rows)
-   |
-   v
-import        read_csv: encoding, binary check, required columns, row and cell caps
-   |
-   v
-normalize     source alias, city (alias -> known list -> difflib 0.85 -> AI), address key, numbers, dates, ZIP
-   |
-   v
-validate      reject (nulled, audited) | suspicious (shown, out of the vote) | quarantine rows with no address
-   |
-   v
-dedupe        block (state, city, number, unit) -> address key -> house_id; near match -> review item
-   |
-   v
-resolve       majority of sources -> else precedence (location, estimates, market status) -> else review item
-   |                                                 ^ human decisions replay by house + field + candidate fingerprint
-   v
-golden        recomputed from active batches + decisions + house links; audit event per change
-   |
-   +--> review queue: one card per house
-          |
-          v
-        LangGraph thread per item (thread_id = item)
-          gather (past decisions) -> suggest (AI, budgeted) -> verify -> wait for human (interrupt) -> apply -> decide()
-          |            |
-          |            +-- LangGraph Postgres store: memory of past human decisions, cited back into the prompt
-          +-- PostgresSaver checkpointer: threads survive a redeploy and resume
-          LangSmith traces each model call
-```
-
-The app is server-rendered. htmx polls a card while its AI step runs. All state, including the LangGraph checkpoints and store, lives in one Postgres database through one connection pool.
-
-## Limits and deploy notes
-
-- One uvicorn worker. Review threads, provider choice and the run caps are per process, and the seed import at first boot assumes a single process.
-- The public demo has no login. The only protection is the Origin check, which stops a cross-site form from wiping data. Anyone who reaches the URL can upload, decide, reset or roll back. Treat the demo data as shared and disposable.
-- Storage can fill: the audit ledger only grows. `POST /reset` wipes imports and review state and recovers.
-- Imports run under one global writer lock, so concurrent uploads queue.
-- Render free: cold start up to a minute after idle, and the keep-warm ping reduces but does not remove it. Set `DATABASE_URL` on Render to the direct (unpooled) Postgres URL.
-- Deploys: every push to `master` runs `.github/workflows/render-deploy.yml`, which starts a Render deploy through the Render API. It needs the repository secret `RENDER_API_KEY`.
-- If LangSmith is on an AWS-region account, set `LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com`, or the trace upload is refused with 403.
-- When `LANGSMITH_*` is set, uploaded rows and AI prompts are traced to LangSmith. Leave it unset to keep them local.
-- Hosting cost is $0. See `DECISION_LOG.md` for what breaks first at 1,000 users.
-
-## Files
-
-- `AI_LOG.md`: how AI was used, where it was wrong, how output was verified.
-- `DECISION_LOG.md`: decisions, build notes, what broke.
-- `ai-history/`: planning transcript, build transcript, LangSmith trace links.
-- `docs/superpowers/`: approved design and implementation plan.
+Final numbers are in [docs/build-notes.md](docs/build-notes.md).
