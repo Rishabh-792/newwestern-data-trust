@@ -13,9 +13,9 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
-from app.ai import CityFix
+from app.ai import CityFix, spend
 from app.normalize import learn_date_order, parse_date
-from app.pipeline import date_batch_seeds, run
+from app.pipeline import KNOWN_CITIES, date_batch_seeds, run
 from app.reader import read_csv
 from app.resolve import Decision, fingerprint
 
@@ -45,13 +45,31 @@ def _seed_key(house_id, kind, field, p: dict) -> str:
 
 
 def _city_fn(fixes: dict, live=None):
-    """Replays stored AI city fixes; asks `live` only for strings never answered (one batched call per import)."""
+    """Replays stored AI city fixes; asks `live` only for strings never answered (one batched call per import).
+    Only answers to strings actually sent are kept: an injected reply cannot plant fixes later imports replay."""
     def ai_city(strings, known):
         miss = [s for s in strings if s not in fixes]
         if miss and live:
-            fixes.update({s: asdict(fx) for s, fx in live(miss, known).items()})
+            fixes.update({s: asdict(fx) for s, fx in live(miss, known).items() if s in miss})
         return {s: CityFix(**fixes[s]) for s in strings if s in fixes}
     return ai_city
+
+
+def _ask_ai_city(pool, rows, today, live, stored=()):
+    """Runs the provider call before LOCK, so writers never wait out LLM latency; one budget unit per import.
+    Returns a `live` replacement answering from the prefetched fixes, or None. AI failure never blocks an import."""
+    if live is None:
+        return None
+    sent = []
+    run(rows, {}, {}, today, ai_city=lambda strings, known: sent.extend(strings) or {})  # pure: which cities are unresolved
+    miss = [s for s in sent if s not in stored]
+    try:
+        if not miss or not spend(pool):
+            return None
+        got = live(miss, KNOWN_CITIES)
+    except Exception:
+        return None
+    return lambda strings, known: {s: got[s] for s in strings if s in got}
 
 
 def _gen(c) -> int:
@@ -62,6 +80,9 @@ def _gen(c) -> int:
 
 def import_file(pool, filename: str, data: bytes, today: date, ai_city=None) -> int:
     rows = read_csv(data)  # ImportProblem before anything is written
+    with pool.connection() as c:  # a stale read is fine: a string answered meanwhile is only asked twice
+        stored = {s for b in c.execute("SELECT ai_fixes FROM batches WHERE active") for s in b["ai_fixes"]}
+    ai_city = _ask_ai_city(pool, rows, today, ai_city, stored)
     with pool.connection() as c, c.transaction():
         c.execute(LOCK)
         return _import(c, filename, rows, today, ai_city)
@@ -89,8 +110,7 @@ def _import(c, filename, rows, today, ai_city):
     for b in c.execute("SELECT ai_fixes FROM batches WHERE active ORDER BY id"):
         fixes.update(b["ai_fixes"])
     known = {r["key"]: r["house_id"] for r in c.execute("SELECT key, house_id FROM house_addresses")}
-    # ponytail: the live AI city call runs under the global writer lock, so writers wait out LLM latency;
-    # upgrade: call ai_city on the unresolved strings before taking the lock
+    # ai_city answers from fixes prefetched before LOCK (_ask_ai_city); it never calls a provider here
     summary = run(rows, known, {}, today, ai_city=_city_fn(fixes, ai_city)).summary  # this import alone
     order = learn_date_order([(r.get("listed_date") or "").strip() for r in rows])
     bid = c.execute("INSERT INTO batches (filename, row_hash_set, summary, date_order, ai_fixes) "
@@ -293,6 +313,7 @@ def rollback(pool, batch_id: int, today: date | None = None) -> None:
 
 def reset_demo(pool, today: date | None = None, ai_city=None) -> None:
     rows = read_csv(SEED_FILE.read_bytes())
+    ai_city = _ask_ai_city(pool, rows, today or date.today(), ai_city)  # reset forgets stored fixes: ask for all
     with pool.connection() as c, c.transaction():
         c.execute(LOCK)
         c.execute(f"TRUNCATE {APP_TABLES} RESTART IDENTITY CASCADE")
@@ -344,13 +365,17 @@ def landing_stats(pool) -> dict:
                            "SELECT 1 FROM review_items i WHERE i.house_id = g.house_id AND i.status = 'open')) AS good "
                            "FROM golden g").fetchone()
         open_items = c.execute("SELECT count(*) AS n FROM review_items WHERE status = 'open'").fetchone()["n"]
+        # AI unsure = the review thread ran and left no usable suggestion (parse error, exception, budget, verify)
+        ai_unsure = c.execute("SELECT count(*) AS n FROM review_items WHERE status <> 'superseded' AND thread_id "
+                              "IS NOT NULL AND (ai_suggestion IS NULL OR ai_suggestion->>'action' = 'unsure')"
+                              ).fetchone()["n"]
     active = [b for b in imports if b["active"]]
     quarantined = sum(b["summary"]["quarantined"] for b in active)
     total = houses["n"] + quarantined
     summary = active[0]["summary"] if active else {}
     return {"summary": summary, "sources": summary.get("sources", {}), "houses": houses["n"],
             "quarantined": quarantined, "quality_pct": round(100 * houses["good"] / total, 1) if total else 0.0,
-            "open_items": open_items, "imports": imports}
+            "open_items": open_items, "ai_unsure": ai_unsure, "imports": imports}
 
 
 def item_ids(pool, house_id: str | None = None) -> list[int]:

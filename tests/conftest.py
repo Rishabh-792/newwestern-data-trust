@@ -3,7 +3,12 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ.pop("LANGSMITH_TRACING", None)
+if os.environ.get("RUN_LIVE_AI") != "1":  # the default suite never reaches a live provider
+    os.environ.pop("LANGSMITH_TRACING", None)
+    from app.ai import PROVIDERS
+
+    for _spec in PROVIDERS.values():
+        os.environ.pop(_spec.key_env, None)
 
 
 @pytest.fixture(scope="session")

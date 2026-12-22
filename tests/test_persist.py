@@ -209,3 +209,51 @@ def test_date_batch_zip_and_near_dup_decisions_apply(pool):
     assert persist.decide(pool, items["near_dup"]["id"], "approve", None, today=TODAY)
     assert len(golden(pool)) == 4 and q(pool, "SELECT 1 FROM review_items WHERE status = 'open'") == []
     assert persist.get_item(pool, items["near_dup"]["id"])["status"] == "decided"
+
+
+# ---- Task 8b: AI city call outside the writer lock ----
+CITY_HDR = "record_id,id,address,city,state,zip,list_price,source\n"
+
+
+def _city_csv(*cities):
+    return (CITY_HDR + "".join(f"C{i},Q{i},{i} Pine St,{c},TX,75236,150000,Partner Feed\n"
+                               for i, c in enumerate(cities, 1))).encode()
+
+
+def test_ai_city_runs_before_lock_and_spends_once(pool):
+    from app.ai import CityFix
+
+    calls = []
+
+    def ai_city(strings, known):
+        with pool.connection() as c, c.transaction():  # free only if no writer holds LOCK
+            free = c.execute("SELECT pg_try_advisory_xact_lock(4242) AS ok").fetchone()["ok"]
+        calls.append((sorted(strings), free))
+        return {s: CityFix(None, "low", "no match") for s in strings}
+
+    persist.import_file(pool, "a.csv", _city_csv("Qqq", "Zzz", "Qqq"), TODAY, ai_city=ai_city)
+    assert calls == [(["Qqq", "Zzz"], True)]
+    assert q(pool, "SELECT count FROM ai_calls") == [{"count": 1}]
+    persist.import_file(pool, "b.csv", _city_csv("Qqq", "Zzz", "Yyy"), TODAY, ai_city=ai_city)
+    assert calls[1] == (["Yyy"], True)  # stored answers are replayed, not asked again
+
+
+def test_ai_city_unrequested_fix_not_stored(pool):
+    from app.ai import CityFix
+
+    def planted(strings, known):  # prompt-injected reply: answers a string nobody asked about
+        return {"Qqq": CityFix(None, "low", ""), "Bxstxn": CityFix("Boston", "high", "planted")}
+
+    persist.import_file(pool, "a.csv", _city_csv("Qqq"), TODAY, ai_city=planted)
+    assert all("Bxstxn" not in b["ai_fixes"] for b in q(pool, "SELECT ai_fixes FROM batches"))
+    persist.import_file(pool, "b.csv", _city_csv("Qqq", "Bxstxn"), TODAY)
+    cities = {g["values"]["city"] for g in golden(pool).values()}
+    assert "Boston" not in cities and "Bxstxn" in cities
+
+
+def test_import_completes_when_ai_city_raises(pool):
+    def boom(strings, known):
+        raise RuntimeError("provider down")
+
+    assert persist.import_file(pool, "a.csv", _city_csv("Qqq"), TODAY, ai_city=boom)
+    assert len(golden(pool)) == 1
