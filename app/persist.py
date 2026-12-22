@@ -7,6 +7,7 @@ import math
 import re
 from collections import defaultdict
 from dataclasses import asdict
+from functools import cache
 from datetime import date
 from pathlib import Path
 
@@ -66,9 +67,18 @@ def import_file(pool, filename: str, data: bytes, today: date, ai_city=None) -> 
         return _import(c, filename, rows, today, ai_city)
 
 
-def _import(c, filename, rows, today, ai_city):
+def _hashes(rows):
     hashes = [_sha(json.dumps(r, sort_keys=True)) for r in rows]
-    hash_set = _sha("\n".join(sorted(hashes)))
+    return hashes, _sha("\n".join(sorted(hashes)))
+
+
+@cache
+def _seed_hash_set() -> str:
+    return _hashes(read_csv(SEED_FILE.read_bytes()))[1]
+
+
+def _import(c, filename, rows, today, ai_city):
+    hashes, hash_set = _hashes(rows)
     old = c.execute("SELECT id, active FROM batches WHERE row_hash_set = %s", (hash_set,)).fetchone()
     if old:  # identical file: same batch; re-importing a rolled-back file brings it back
         if not old["active"]:
@@ -341,3 +351,31 @@ def landing_stats(pool) -> dict:
     return {"summary": summary, "sources": summary.get("sources", {}), "houses": houses["n"],
             "quarantined": quarantined, "quality_pct": round(100 * houses["good"] / total, 1) if total else 0.0,
             "open_items": open_items, "imports": imports}
+
+
+def item_ids(pool, house_id: str | None = None) -> list[int]:
+    """Open items (the queue), or every item of one house (its history page)."""
+    with pool.connection() as c:
+        q = ("SELECT id FROM review_items WHERE status = 'open' ORDER BY house_id NULLS FIRST, id" if house_id is None
+             else "SELECT id FROM review_items WHERE house_id = %(h)s ORDER BY id")
+        return [r["id"] for r in c.execute(q, {"h": house_id})]
+
+
+def golden_row(pool, house_id: str) -> dict | None:
+    with pool.connection() as c:
+        return c.execute("SELECT * FROM golden WHERE house_id = %s", (house_id,)).fetchone()
+
+
+def scorecard_inputs(pool) -> dict:
+    """What scorecard.score_against_truth needs, read from the persisted state (house links stand in for row_house)."""
+    with pool.connection() as c:
+        golden = {g["house_id"]: g["values"] for g in c.execute("SELECT house_id, values FROM golden")}
+        rows = [r["data"] for r in c.execute("SELECT r.data FROM raw_rows r JOIN batches b ON b.id = r.batch_id "
+                                             "WHERE b.active ORDER BY b.id, r.idx")]
+        links = {r["key"]: r["house_id"] for r in c.execute("SELECT key, house_id FROM house_addresses")}
+        seed = c.execute("SELECT EXISTS (SELECT 1 FROM batches WHERE active AND row_hash_set = %s) AS x",
+                         (_seed_hash_set(),)).fetchone()["x"]  # the seed's rows, whatever the file was called
+        decided = c.execute("SELECT d.house_id, d.field, i.ai_suggestion -> 'value' AS ai_value, "
+                            "i.payload -> 'baseline' AS baseline FROM decisions d JOIN review_items i ON i.id = d.item_id "
+                            "WHERE i.kind IN ('price', 'physical') AND i.ai_suggestion IS NOT NULL").fetchall()
+    return {"golden": golden, "messy_rows": rows, "links": links, "decided": decided, "seed_active": seed}
