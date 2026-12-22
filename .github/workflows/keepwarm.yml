@@ -1,0 +1,14 @@
+name: keep-warm
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /health
+        if: ${{ vars.APP_URL != '' }}
+        run: curl -fsS "${{ vars.APP_URL }}/health"
