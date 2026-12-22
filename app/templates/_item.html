@@ -4,7 +4,8 @@
                 "date_batch": "Ambiguous date format"} %}
 {% set sug = it.ai_suggestion %}
 {% set open = it.status == "open" %}
-<article class="item kind-{{ it.kind }}" id="item-{{ it.id }}">
+<article class="item kind-{{ it.kind }}" id="item-{{ it.id }}"{% if it.thinking %}
+         hx-get="/items/{{ it.id }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   <header>
     <strong>{{ kinds.get(it.kind, it.kind) }}</strong>
     {% if not open %}<span class="tag tag-{{ it.status }}">{{ it.status | capitalize }}</span>{% endif %}
@@ -35,8 +36,12 @@
   {% endif %}
 
   {% if it.kind != "date_batch" %}
-  <p class="ai">{% if sug %}AI suggests <strong>{{ sug.value | num if sug.value is not none else sug.action }}</strong>
+  <p class="ai">{% if it.thinking %}<span aria-busy="true">AI thinking…</span>
+    {% elif sug %}AI suggests <strong>{{ sug.value | num if sug.value is not none else sug.action }}</strong>
     ({{ sug.confidence }} confidence): {{ sug.explanation }}{% else %}AI unsure{% endif %}</p>
+  {% set ex = it.examples or [] %}
+  {% if ex %}<p class="meta">Based on {{ ex | length }} past decision{{ "s" if ex | length != 1 }}:
+    {% for e in ex %}<a href="/items/{{ e.item_id }}">item {{ e.item_id }}</a> ({{ e.action }}{% if e.chosen is not none %} {{ e.chosen | num }}{% endif %}){{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
   {% endif %}
 
   {% if open %}
@@ -80,6 +85,13 @@
     </form>
     {% endif %}
   </div>
+  {% endif %}
+
+  {% if it.steps %}
+  <details class="steps"><summary>Review steps</summary>
+    <ol class="timeline">{% for st in it.steps %}<li><strong>{{ st.node }}</strong>{% if st.note %} <span class="meta">{{ st.note }}</span>{% endif %}
+      <time>{{ st.at[11:19] }}</time></li>{% endfor %}</ol>
+  </details>
   {% endif %}
 
   <footer>

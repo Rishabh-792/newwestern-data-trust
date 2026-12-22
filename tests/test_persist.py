@@ -110,7 +110,7 @@ def test_approve_takes_ai_suggestion_only_if_it_is_a_candidate(pool):
     persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
     partner_ash(pool, 330000, "R9002")
     [new] = price_items(pool)
-    persist.save_suggestion(pool, new["id"], {"action": "pick_value", "value": 330000}, "t")
+    persist.save_suggestion(pool, new["id"], {"action": "pick_value", "value": 330000}, "0:0:0")  # gen 0: no reset ran
     assert persist.decide(pool, new["id"], "approve", None, today=TODAY)
     assert golden(pool)[item["house_id"]]["values"]["list_price"] == 330000
 
@@ -118,7 +118,7 @@ def test_approve_takes_ai_suggestion_only_if_it_is_a_candidate(pool):
 def test_approve_ignores_suggestion_outside_candidates(pool):
     seed(pool)
     [item] = price_items(pool)
-    persist.save_suggestion(pool, item["id"], {"action": "pick_value", "value": 1}, "t")
+    persist.save_suggestion(pool, item["id"], {"action": "pick_value", "value": 1}, "0:0:0")
     assert persist.decide(pool, item["id"], "approve", None, today=TODAY)
     assert golden(pool)[item["house_id"]]["values"]["list_price"] == 341000  # baseline, never 1
 
@@ -209,3 +209,61 @@ def test_date_batch_zip_and_near_dup_decisions_apply(pool):
     assert persist.decide(pool, items["near_dup"]["id"], "approve", None, today=TODAY)
     assert len(golden(pool)) == 4 and q(pool, "SELECT 1 FROM review_items WHERE status = 'open'") == []
     assert persist.get_item(pool, items["near_dup"]["id"])["status"] == "decided"
+
+
+# ---- Task 8b: AI city call outside the writer lock ----
+CITY_HDR = "record_id,id,address,city,state,zip,list_price,source\n"
+
+
+def _city_csv(*cities):
+    return (CITY_HDR + "".join(f"C{i},Q{i},{i} Pine St,{c},TX,75236,150000,Partner Feed\n"
+                               for i, c in enumerate(cities, 1))).encode()
+
+
+def test_ai_city_runs_before_lock_and_spends_once(pool):
+    from app.ai import CityFix
+
+    calls = []
+
+    def ai_city(strings, known):
+        with pool.connection() as c, c.transaction():  # free only if no writer holds LOCK
+            free = c.execute("SELECT pg_try_advisory_xact_lock(4242) AS ok").fetchone()["ok"]
+        calls.append((sorted(strings), free))
+        return {s: CityFix(None, "low", "no match") for s in strings}
+
+    persist.import_file(pool, "a.csv", _city_csv("Qqq", "Zzz", "Qqq"), TODAY, ai_city=ai_city)
+    assert calls == [(["Qqq", "Zzz"], True)]
+    assert q(pool, "SELECT count FROM ai_calls") == [{"count": 1}]
+    persist.import_file(pool, "b.csv", _city_csv("Qqq", "Zzz", "Yyy"), TODAY, ai_city=ai_city)
+    assert calls[1] == (["Yyy"], True)  # stored answers are replayed, not asked again
+
+
+def test_ai_city_unrequested_fix_not_stored(pool):
+    from app.ai import CityFix
+
+    def planted(strings, known):  # prompt-injected reply: answers a string nobody asked about
+        return {"Qqq": CityFix(None, "low", ""), "Bxstxn": CityFix("Boston", "high", "planted")}
+
+    persist.import_file(pool, "a.csv", _city_csv("Qqq"), TODAY, ai_city=planted)
+    assert all("Bxstxn" not in b["ai_fixes"] for b in q(pool, "SELECT ai_fixes FROM batches"))
+    persist.import_file(pool, "b.csv", _city_csv("Qqq", "Bxstxn"), TODAY)
+    cities = {g["values"]["city"] for g in golden(pool).values()}
+    assert "Boston" not in cities and "Bxstxn" in cities
+
+
+def test_import_completes_when_ai_city_raises(pool):
+    def boom(strings, known):
+        raise RuntimeError("provider down")
+
+    assert persist.import_file(pool, "a.csv", _city_csv("Qqq"), TODAY, ai_city=boom)
+    assert len(golden(pool)) == 1
+
+
+def test_save_suggestion_ignores_runs_from_before_a_reset(pool):
+    persist.reset_demo(pool, TODAY)
+    persist.reset_demo(pool, TODAY)  # gen 2: item ids restart
+    [item] = price_items(pool)
+    persist.save_suggestion(pool, item["id"], {"action": "unsure"}, f"1:{item['batch_id']}:{item['id']}")
+    assert price_items(pool)[0]["ai_suggestion"] is None and price_items(pool)[0]["thread_id"] is None
+    persist.save_suggestion(pool, item["id"], {"action": "unsure"}, f"2:{item['batch_id']}:{item['id']}")
+    assert price_items(pool)[0]["ai_suggestion"] == {"action": "unsure"}

@@ -137,3 +137,130 @@ def test_scorecard_only_while_seed_active(pool, client):
     assert client.post("/import", files={"file": ("messy-properties.csv", other, "text/csv")}).status_code == 200
     page = client.get("/").text  # a non-seed file only, even under the seed's name
     assert SEED_LINE in page and "Dedupe precision" not in page
+
+
+# ---- Task 8b/9b/12: AI provider, review threads, memory ----
+
+HX = {"HX-Request": "true"}
+ELM = ("record_id,id,address,city,state,zip,list_price,source\n"
+       "E1,P900,12 Elm St,Dallas,TX,75236,200000,Partner Feed\n"
+       "E2,P900,12 Elm St,Dallas,TX,75236,210000,county_records\n"
+       "E3,P901,9 Oak St,Qqq,TX,75236,150000,Partner Feed\n").encode()
+
+
+def _keys(monkeypatch, *envs):
+    from app import ai
+
+    for spec in ai.PROVIDERS.values():
+        monkeypatch.delenv(spec.key_env, raising=False)
+    for e in envs:
+        monkeypatch.setenv(e, "k")
+
+
+def _booted(client, pool):
+    """Seed items start lazily when their card polls; start them all, as POST /import does after an import."""
+    from functools import partial
+
+    from app import persist
+    from app import review_graph as rg
+
+    p = client.app.state.pool
+    rg.start_pending(client.app.state.graph, persist.item_ids(p), partial(persist.get_item, p))
+
+
+def _thread(pool, client, item_id):
+    tid = _one(pool, "SELECT thread_id FROM review_items WHERE id = %s", item_id)["thread_id"]
+    cfg = {"configurable": {"thread_id": tid}}
+    return client.app.state.graph.get_state(cfg), cfg
+
+
+def test_provider_dropdown_hides_unkeyed(pool, client, monkeypatch):
+    _keys(monkeypatch, "GOOGLE_API_KEY")
+    page = client.get("/").text
+    assert 'value="gemini"' in page and 'value="none"' in page
+    assert not any(f'value="{p}"' in page for p in ("grok", "openai", "anthropic", "huggingface"))
+    _keys(monkeypatch)
+    page = client.get("/").text
+    assert 'value="gemini"' not in page and 'value="none" selected' in page
+
+
+def test_import_completes_when_provider_raises(pool, client, monkeypatch):
+    from app import ai
+
+    _keys(monkeypatch, "GOOGLE_API_KEY")
+
+    def boom(*a):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(ai, "get_structured_model", boom)
+    _booted(client, pool)
+    r = client.post("/import", data={"provider": "gemini"}, files={"file": ("elm.csv", ELM, "text/csv")})
+    assert r.status_code == 200 and r.url.path == "/"
+    assert client.cookies.get("provider") == "gemini"
+    it = _one(pool, "SELECT id, ai_suggestion, thread_id FROM review_items "
+                    "WHERE kind = 'price' AND payload->>'address' = '12 Elm St'")
+    assert it["ai_suggestion"] is None and it["thread_id"]  # the review thread ran, AI gave nothing
+    card = client.get(f"/items/{it['id']}", headers=HX).text
+    assert "AI unsure" in card and "every 2s" not in card
+    import re
+    assert int(re.search(r"AI unsure: (\d+)", client.get("/").text).group(1)) >= 1
+
+
+def test_decide_resumes_thread_and_remembers(pool, client):
+    _booted(client, pool)
+    it = _price_item(pool)
+    st, cfg = _thread(pool, client, it["id"])
+    assert st.next == ("human",)
+    client.post(f"/items/{it['id']}/decide", data={"action": "edit", "value": "322000"})
+    st = client.app.state.graph.get_state(cfg)
+    assert st.next == () and st.values["steps"][-1]["node"] == "apply"
+    assert _count(pool, "decisions") == 1
+    m = client.app.state.store.get(("decisions", "price"), str(it["id"]))
+    assert float(m.value["chosen"]) == 322000 and m.value["action"] == "edit"
+
+
+def test_concurrent_double_resume_one_decision(pool, client):
+    from concurrent.futures import ThreadPoolExecutor
+    from functools import partial
+
+    from app import persist
+    from app import review_graph as rg
+
+    _booted(client, pool)
+    it = _price_item(pool)
+    p, g = client.app.state.pool, client.app.state.graph
+    go = partial(rg.resume_review, g, it["id"], "approve", None, partial(persist.get_item, p), partial(persist.decide, p))
+    with ThreadPoolExecutor(2) as ex:
+        list(ex.map(lambda _: go(), range(2)))
+    assert _one(pool, "SELECT count(*) AS n FROM decisions WHERE item_id = %s", it["id"])["n"] == 1
+    assert len(client.app.state.store.search(("decisions", "price"))) == 1
+
+
+def test_card_polls_only_while_thinking(pool, client):
+    _booted(client, pool)
+    it = _price_item(pool)
+    assert "every 2s" not in client.get(f"/items/{it['id']}", headers=HX).text  # waiting for a human
+    _, cfg = _thread(pool, client, it["id"])
+    g = client.app.state.graph
+    g.checkpointer.delete_thread(cfg["configurable"]["thread_id"])
+    g.invoke({"item_id": it["id"]}, cfg, interrupt_before=["suggest"])  # a run cut off before the AI answered
+    card = client.get(f"/items/{it['id']}", headers=HX).text
+    assert "AI thinking" in card and 'hx-trigger="every 2s"' in card
+    card = client.get(f"/items/{it['id']}", headers=HX).text  # the poll restarted the stuck thread
+    assert "AI thinking" not in card and "every 2s" not in card
+    assert [s["node"] for s in g.get_state(cfg).values["steps"]][-1] == "unsure"
+
+
+def test_card_cites_past_decisions_and_reset_forgets(pool, client):
+    _booted(client, pool)
+    ash = _price_item(pool)
+    client.post(f"/items/{ash['id']}/decide", data={"action": "approve"})
+    client.post("/import", files={"file": ("elm.csv", ELM, "text/csv")})
+    elm = _one(pool, "SELECT id FROM review_items WHERE kind = 'price' AND payload->>'address' = '12 Elm St'")
+    card = client.get(f"/items/{elm['id']}", headers=HX).text
+    assert "Based on 1 past decision" in card and f'href="/items/{ash["id"]}"' in card
+    page = client.get(f"/items/{ash['id']}")
+    assert page.status_code == 200 and "<html" in page.text  # the cited link opens a full page
+    assert "timeline" in card  # step timeline rendered
+    client.post("/reset")
+    assert client.app.state.store.search(("decisions",)) == []
