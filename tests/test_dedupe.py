@@ -104,3 +104,16 @@ def test_budget_exhaustion_lands_in_summary(monkeypatch):
     rows = [{"address": f"100 {s} St", "city": "Dallas", "state": "TX", "list_price": "1", "source": "county"}
             for s in ("Oak", "Pine", "Elm")]
     assert run_pipeline(rows, {}, {}, date(2026, 1, 1)).summary["fuzzy_skipped"] > 0
+
+
+def test_heavy_street_with_many_variants_is_bounded():
+    import time
+    base = "x" * 30
+    rows = [row(i, f"100 {base}ab St", "P1") for i in range(20000)]
+    rows += [row(20000 + i, f"100 {base}{chr(97 + i // 26 % 26)}{chr(97 + i % 26)}{chr(97 + i // 676)} St", f"V{i}")
+             for i in range(200)]
+    t = time.time()
+    h, nd = run(rows)
+    took = time.time() - t
+    print(f"amplification: {took:.1f}s, {len(nd)} near-dups")
+    assert took < 3

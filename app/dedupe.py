@@ -126,7 +126,7 @@ def assign_houses(rows, known, new_id: Callable[[], str], stats: dict | None = N
     skipped = 0
     known = dict(known)
     bkey = lambda st, ci, no, un: (st.upper(), (ci or "").lower(), no, un or "")
-    seen: dict[tuple, dict[str, list[NormRow]]] = {}  # block -> street -> rows, in row order
+    seen: dict[tuple, dict[str, dict[tuple, NormRow]]] = {}  # block -> street -> (house, raw id) -> first such row: enough for merge and near-dup
     kblock: dict[tuple, dict[str, str]] = {}  # block -> street -> house id, earlier imports only (this run's houses are in `seen`)
     for k, hid in known.items():
         parts = k.split("|", 4)
@@ -151,11 +151,16 @@ def assign_houses(rows, known, new_id: Callable[[], str], stats: dict | None = N
                 left -= 1
                 if _near(s, r.key.street):
                     streets.append(s)
-            for o in sorted((o for s in streets for o in seen[block][s]), key=lambda o: o.idx):
+            for o in sorted((o for s in streets for o in seen[block][s].values()), key=lambda o: o.idx):
+                if left <= 0:  # backstop: expansion is charged like comparisons
+                    cut = True
+                    break
+                left -= 1
                 if o.raw_id == r.raw_id:
                     merged = out[o.idx]
                     break
-                cand.setdefault(out[o.idx], NearDup(o.idx, r.idx, f"street '{o.key.street}' ~ '{r.key.street}', ids differ"))
+                if out[o.idx] not in cand:
+                    cand[out[o.idx]] = NearDup(o.idx, r.idx, f"street '{o.key.street}' ~ '{r.key.street}', ids differ")
             if merged is None:
                 for street, hid in kblock.get(block, {}).items():  # no raw id, so review only
                     if street == r.key.street or hid in cand:
@@ -170,7 +175,7 @@ def assign_houses(rows, known, new_id: Callable[[], str], stats: dict | None = N
             skipped += cut
             known[hk] = merged or new_id()
         out[r.idx] = known[hk]
-        seen.setdefault(block, {}).setdefault(r.key.street, []).append(r)
+        seen.setdefault(block, {}).setdefault(r.key.street, {}).setdefault((out[r.idx], r.raw_id), r)
     _chars.cache_clear()
     if stats is not None:
         stats["fuzzy_skipped"] = skipped
