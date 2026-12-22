@@ -45,6 +45,6 @@ I would not trust AI to decide what counts as a duplicate house, which source to
 ## Full history
 
 - Planning Q&A: [ai-history/00-planning-qa.md](ai-history/00-planning-qa.md)
-- Claude Code build transcript: [ai-history/claude-code-transcript.md](ai-history/claude-code-transcript.md) (added at submission)
+- Claude Code build transcript: [ai-history/claude-code-transcript.md](ai-history/claude-code-transcript.md)
 - LangSmith project `data-trust` on aws.smith.langchain.com: share link added at submission.
 - Index and notes: [ai-history/README.md](ai-history/README.md)
