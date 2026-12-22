@@ -1,4 +1,5 @@
 """Pure normalization rules (spec 6.1). No I/O."""
+import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -75,9 +76,10 @@ def parse_number(s):
         return None
     t = re.sub(r"[$,\s]|sqft", "", s.lower())
     try:
-        return float(t)
+        v = float(t)
     except ValueError:
         return None
+    return v if math.isfinite(v) else None  # "nan"/"inf"/"1e999" are not numbers
 
 
 _NUMERIC = re.compile(r"^(\d{1,2})([-/])(\d{1,2})\2(\d{4})$")

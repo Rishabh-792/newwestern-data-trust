@@ -76,6 +76,8 @@ def test_seed_prices_match_truth_except_tie(res, rows, truth):
 def test_seed_placeholder_only_houses_incomplete(res):
     none = [h for h in res.houses if h.values["list_price"] is None and h.methods.get("list_price") != "conflict"]
     assert len(none) == 5 and not any(h.complete for h in none)
+    sizes = {h: list(res.row_house.values()).count(h) for h in res.row_house.values()}
+    assert all(sizes[h.house_id] == 1 for h in none)
 
 
 def test_seed_future_dates_flagged(res):
@@ -88,10 +90,21 @@ def test_seed_no_date_batch_item(res):
 
 
 def test_date_batch_seed_once_per_contradicting_separator():
-    rows = [{"address": f"{n} A St", "city": "Dallas", "state": "TX", "list_price": "100000",
-             "source": "county", "listed_date": d} for n, d in enumerate(["13-01-2026", "01-13-2026", "02-13-2026"], 1)]
-    seeds = [s for s in run(rows, {}, {}, TODAY).review_items if s.kind == "date_batch"]
-    assert [s.payload["separator"] for s in seeds] == ["-"]
+    def seeds(dates):
+        rows = [{"address": f"{n} A St", "city": "Dallas", "state": "TX", "list_price": "100000",
+                 "source": "county", "listed_date": d} for n, d in enumerate(dates, 1)]
+        return [s.payload for s in run(rows, {}, {}, TODAY).review_items if s.kind == "date_batch"]
+
+    assert seeds(["13-01-2026", "01-13-2026", "02-13-2026", "03-04-2026"]) == [{"separator": "-", "rows": [3]}]
+    assert seeds(["13-01-2026", "01-13-2026"]) == []  # contradiction but nothing to decide
+
+
+def test_non_finite_numbers_do_not_crash():
+    rows = [{"address": "1 A St", "city": "Dallas", "state": "TX", "list_price": "NaN", "beds": "inf",
+             "sqft": "1e999", "source": "county"}]
+    res = run(rows, {}, {}, TODAY)
+    assert res.houses[0].values["list_price"] is None and res.houses[0].values["beds"] is None
+    assert {(i.field, i.reason) for i in res.issues} >= {("list_price", "not a number"), ("beds", "not a number")}
 
 
 SNAPSHOT = {  # recorded on first green run; meaning of each count: DECISION_LOG.md running notes

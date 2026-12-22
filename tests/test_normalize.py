@@ -43,6 +43,7 @@ def test_address_key_suffix_and_unit():
 def test_numbers():
     assert parse_number("$144,000.0") == 144000 and parse_number("2,630 sqft") == 2630
     assert parse_number("") is None and parse_number(None) is None and parse_number("abc") is None
+    assert all(parse_number(s) is None for s in ("nan", "inf", "-inf", "1e999"))
 
 
 def test_date_order_learned_and_contradiction():
