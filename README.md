@@ -187,6 +187,7 @@ The app is server-rendered. htmx polls a card while its AI step runs. All state,
 - Storage can fill: the audit ledger only grows. `POST /reset` wipes imports and review state and recovers.
 - Imports run under one global writer lock, so concurrent uploads queue.
 - Render free: cold start up to a minute after idle, and the keep-warm ping reduces but does not remove it. Set `DATABASE_URL` on Render to the direct (unpooled) Postgres URL.
+- Deploys: every push to `master` runs `.github/workflows/render-deploy.yml`, which starts a Render deploy through the Render API. It needs the repository secret `RENDER_API_KEY`.
 - If LangSmith is on an AWS-region account, set `LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com`, or the trace upload is refused with 403.
 - When `LANGSMITH_*` is set, uploaded rows and AI prompts are traced to LangSmith. Leave it unset to keep them local.
 - Hosting cost is $0. See `DECISION_LOG.md` for what breaks first at 1,000 users.
