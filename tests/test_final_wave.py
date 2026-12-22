@@ -152,3 +152,142 @@ def test_a3_comment_cap_is_one_conditional_insert(pool, monkeypatch):
     with pytest.raises(ValueError):
         persist.add_comment(pool, it["id"], "c3")
     assert q(pool, "SELECT count(*) AS n FROM comments")[0]["n"] == 3
+
+
+# ---- round 2 ----
+
+def test_r1_comment_cap_is_exact_under_concurrency(pool, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    seed(pool)
+    it = price_items(pool)[0]
+    monkeypatch.setattr(persist, "MAX_COMMENTS", 5)
+
+    def post(i):
+        try:
+            persist.add_comment(pool, it["id"], f"c{i}")
+            return True
+        except ValueError:
+            return False
+
+    with ThreadPoolExecutor(12) as ex:
+        ok = list(ex.map(post, range(48)))
+    assert sum(ok) == 5 and q(pool, "SELECT count(*) AS n FROM comments")[0]["n"] == 5
+
+
+def test_r3_card_shows_at_most_10_candidates(pool, client):
+    it = _price_item(pool)
+    cands = [{"value": 1000 + i, "source": "mls", "record_id": f"r{i}"} for i in range(12)]
+    with pool.connection() as c:
+        c.execute("UPDATE review_items SET payload = payload || jsonb_build_object('candidates', %s::jsonb) "
+                  "WHERE id = %s", (__import__("json").dumps(cands), it["id"]))
+    r = client.get(f"/items/{it['id']}", headers={"HX-Request": "true"})
+    assert r.text.count('aria-label="Use this:') == 10
+
+
+def test_r4_budget_refused_eval_run_is_reported(pool, client, monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "k")
+    monkeypatch.setenv("AI_DAILY_CALL_BUDGET", "1")
+    r = client.post("/scorecard/run", data={"provider": "gemini"})
+    assert r.status_code == 429 and "budget reached" in html.unescape(r.text).lower()
+    assert q(pool, "SELECT count(*) AS n FROM scorecard_runs")[0]["n"] == 0
+    assert q(pool, "SELECT count(*) AS n FROM scorecard_claims")[0]["n"] == 0
+
+
+def test_r5_scorecard_compare_matches_pre_wave():
+    from app.scorecard import _same
+
+    assert not _same("list_price", "abc", "abc")  # non-numeric strings in a numeric field never match
+    assert _same("list_price", "1,000".replace(",", ""), 1000.0) and not _same("zip", "2134", "02134")
+
+
+def test_r6_edit_validation_unchanged(pool):
+    seed(pool)
+    item = price_items(pool)[0]
+    for bad in ("322000 sqft", "1 000", "nan", "-5", "abc"):
+        with pytest.raises(ValueError):
+            persist.decide(pool, item["id"], "edit", bad, today=TODAY)
+    assert persist.decide(pool, item["id"], "edit", " $322,000 ", today=TODAY)
+
+
+def test_r7_empty_edit_messages(pool):
+    seed(pool)
+    price = price_items(pool)[0]
+    with pytest.raises(ValueError, match="enter a value"):
+        persist.decide(pool, price["id"], "edit", "", today=TODAY)
+    with pool.connection() as c:
+        c.execute("UPDATE review_items SET kind = 'near_dup', payload = '{}' WHERE id = %s", (price["id"],))
+    with pytest.raises(ValueError, match="merged"):
+        persist.decide(pool, price["id"], "edit", None, today=TODAY)
+
+
+def test_r81_oversized_prompt_does_not_spend(pool, monkeypatch):
+    from test_ai import ITEM, fake_model, ok, sug
+
+    calls = fake_model(monkeypatch, lambda m: ok(sug()))
+    assert ai.suggest("gemini", {**ITEM, "address": "x" * 25_000}, [], pool=pool) is None
+    assert calls == [] and q(pool, "SELECT count(*) AS n FROM ai_calls")[0]["n"] == 0
+
+
+def test_r81_oversized_city_prompt_does_not_spend(pool):
+    from test_persist import _city_csv
+
+    seen = []
+    cities = [f"Zq{i:05d}" for i in range(3000)]
+    persist.import_file(pool, "a.csv", _city_csv(*cities), TODAY,
+                        ai_city=lambda strings, known: seen.extend(strings) or {})
+    assert seen == [] and q(pool, "SELECT count(*) AS n FROM ai_calls")[0]["n"] == 0
+
+
+def test_r82_rejected_import_never_reaches_the_ai(pool, client, monkeypatch):
+    from app import reader
+    from test_persist import _city_csv
+
+    seed(pool)
+    n = q(pool, "SELECT count(*) AS n FROM raw_rows")[0]["n"]
+    monkeypatch.setattr(reader, "MAX_ROWS", n + 1)
+    called = []
+    with pytest.raises(reader.ImportProblem):
+        persist.import_file(pool, "b.csv", _city_csv("Qqq", "Zzz"), TODAY,
+                            ai_city=lambda s, k: called.append(s) or {})
+    assert called == [] and q(pool, "SELECT count(*) AS n FROM ai_calls")[0]["n"] == 0
+
+
+def test_r83_human_label_only_for_the_decided_item(pool):
+    seed(pool)
+    it = q(pool, "SELECT * FROM review_items WHERE kind = 'zip' AND status = 'open' ORDER BY id LIMIT 1")[0]
+    other = q(pool, "SELECT house_id FROM golden WHERE house_id <> %s ORDER BY house_id LIMIT 1", it["house_id"])[0]
+    with pool.connection() as c:  # make another house's field differ, so the same recompute changes it
+        c.execute("UPDATE golden SET values = values || '{\"city\": \"Stale\"}'::jsonb WHERE house_id = %s", (other["house_id"],))
+    assert persist.decide(pool, it["id"], "edit", it["payload"]["options"][0], today=TODAY)
+    ev = q(pool, "SELECT actor FROM audit_events WHERE house_id = %s AND field = 'city' AND value_from = '\"Stale\"'::jsonb",
+           other["house_id"])
+    assert ev and {e["actor"] for e in ev} == {"rule"}
+    assert {e["actor"] for e in q(pool, "SELECT actor FROM audit_events WHERE item_id = %s AND field = 'zip'", it["id"])} == {"human"}
+
+
+def test_r85_r86_pages_past_the_end(pool, client):
+    assert client.get(f"/queue?page={10**20}").status_code == 422
+    assert client.get(f"/houses/x?page={10**20}").status_code == 422
+    r = client.get("/queue?page=999")
+    assert r.status_code == 200 and "No more items" in r.text and 'href="/queue"' in r.text
+
+
+def test_r88_blank_state_does_not_vote():
+    from datetime import date
+    from app.pipeline import run
+
+    rows = [{"record_id": "A", "id": "1", "address": "1 Oak St", "city": "Dallas", "state": "", "zip": "75201",
+             "list_price": "100000", "source": "County"}]
+    h = run(rows, {}, {}, date(2026, 12, 21)).houses[0]
+    assert h.values["state"] is None
+
+
+def test_r89_zip_approve_compares_as_strings(pool):
+    seed(pool)
+    it = q(pool, "SELECT * FROM review_items WHERE kind = 'zip' AND status = 'open' ORDER BY id LIMIT 1")[0]
+    with pool.connection() as c:
+        c.execute("UPDATE review_items SET payload = payload || '{\"options\": [\"02134\"]}'::jsonb, "
+                  "ai_suggestion = '{\"action\": \"pick_value\", \"value\": \"2134\"}'::jsonb WHERE id = %s", (it["id"],))
+    assert persist.decide(pool, it["id"], "approve", today=TODAY)
+    assert q(pool, "SELECT value FROM decisions WHERE item_id = %s", it["id"]) == [{"value": None}]

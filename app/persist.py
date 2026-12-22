@@ -3,6 +3,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import re
 from collections import defaultdict
 from dataclasses import asdict
@@ -12,8 +13,8 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
-from app.ai import CityFix, _eq, spend
-from app.normalize import parse_date, parse_number
+from app.ai import MAX_PROMPT, CityFix, _eq, city_prompt, spend
+from app.normalize import parse_date
 from app.pipeline import KNOWN_CITIES, date_batch_seeds, run
 from app import reader
 from app.reader import ImportProblem, read_csv
@@ -67,7 +68,7 @@ def _ask_ai_city(pool, rows, today, live, stored=()):
     # longer than the longest known city + 2 edits cannot verify: never sent
     miss = [s for s in sent if s not in stored and len(s) <= 14]
     try:
-        if not miss or not spend(pool):
+        if not miss or len(city_prompt(miss, KNOWN_CITIES)) > MAX_PROMPT or not spend(pool):
             return None
         got = {s: f for s, f in live(miss, KNOWN_CITIES).items() if s in miss}  # only what was sent
     except Exception:
@@ -83,6 +84,8 @@ def _gen(c) -> int:
 
 def import_file(pool, filename: str, data: bytes, today: date, ai_city=None) -> int:
     rows = read_csv(data)  # ImportProblem before anything is written
+    with pool.connection() as c:  # cheap pre-check, so a refused file never costs an AI call; LOCK re-checks
+        _row_cap(c, rows, _hashes(rows)[1])
     with pool.connection() as c:  # a stale read is fine: a string answered meanwhile is only asked twice
         stored = {s for b in c.execute("SELECT ai_fixes FROM batches WHERE active") for s in b["ai_fixes"]}
     ai_city = _ask_ai_city(pool, rows, today, ai_city, stored)
@@ -101,13 +104,19 @@ def _seed_hash_set() -> str:
     return _hashes(read_csv(SEED_FILE.read_bytes()))[1]
 
 
+def _row_cap(c, rows, hash_set):
+    """Every recompute replays all active rows, so the workspace is capped, not just the file."""
+    if c.execute("SELECT EXISTS (SELECT 1 FROM batches WHERE active AND row_hash_set = %s) AS x", (hash_set,)).fetchone()["x"]:
+        return  # already active: adds nothing
+    active = c.execute("SELECT count(*) AS n FROM raw_rows r JOIN batches b ON b.id = r.batch_id WHERE b.active").fetchone()["n"]
+    if active + len(rows) > reader.MAX_ROWS:
+        raise ImportProblem(f"Too many rows: the workspace holds {active:,} and the limit is {reader.MAX_ROWS:,}. Roll back an import first.")
+
+
 def _import(c, filename, rows, today, ai_city):
     hashes, hash_set = _hashes(rows)
     old = c.execute("SELECT id, active FROM batches WHERE row_hash_set = %s", (hash_set,)).fetchone()
-    if not old or not old["active"]:  # a new batch or a reactivation adds rows: the cap covers both, before any write
-        active = c.execute("SELECT count(*) AS n FROM raw_rows r JOIN batches b ON b.id = r.batch_id WHERE b.active").fetchone()["n"]
-        if active + len(rows) > reader.MAX_ROWS:  # every recompute replays all active rows
-            raise ImportProblem(f"Too many rows: the workspace holds {active:,} and the limit is {reader.MAX_ROWS:,}. Roll back an import first.")
+    _row_cap(c, rows, hash_set)  # a new batch or a reactivation adds rows: before any write
     if old:  # identical file: same batch; re-importing a rolled-back file brings it back
         if not old["active"]:
             c.execute("UPDATE batches SET active = true WHERE id = %s", (old["id"],))
@@ -145,7 +154,7 @@ def _recompute(c, today, cause=None):
             decisions[(d["house_id"], d["field"])].append(
                 Decision(d["house_id"], d["field"], d["value"], d["fingerprint"], d["actor"]))
             human_item[(d["house_id"], d["field"])] = d["item_id"]
-    kind_of = {d["item_id"]: d["kind"] for d in decided}
+    by_item = {d["item_id"]: d for d in decided}
     zips = {d["payload"]["raw_row"]: d["value"] for d in decided if d["kind"] == "zip" and d["value"]}
 
     rows, raw_ids, fixes, seeds = [], [], {}, []
@@ -189,7 +198,7 @@ def _recompute(c, today, cause=None):
             method = h.methods.get(f) if h else None
             reason = why.get((hid, f)) or method or "house removed"
             # actor comes from the method, except changes a human ZIP / date-format / merge decision caused
-            by_human = method == "human" or kind_of.get((cause or {}).get("item_id")) in ("zip", "date_batch", "near_dup")
+            by_human = method == "human" or _decided_here(by_item.get((cause or {}).get("item_id")), hid, f)
             ev = {"actor": "human" if by_human else "ai" if reason.startswith("ai:") else "rule",
                   "reason": reason, "batch_id": latest,
                   "item_id": human_item.get((hid, f)) if method == "human" else None} | (cause or {})
@@ -233,12 +242,20 @@ def _recompute(c, today, cause=None):
     c.execute("UPDATE review_items SET status = 'superseded' WHERE id = ANY(%s)", (gone,))
 
 
+def _decided_here(d, hid, field) -> bool:
+    """Is this golden delta what the just-decided ZIP / date-format / merge item is about? (price/physical: by method)"""
+    if not d:
+        return False
+    p = d["payload"]
+    return ((d["kind"] == "zip" and (hid, field) == (d["house_id"], "zip")) or
+            (d["kind"] == "date_batch" and field == "listed_date") or
+            (d["kind"] == "near_dup" and hid in (p["house_a"], p["house_b"])))
+
+
 def decide(pool, item_id: int, action: str, value=None, actor: str = "human", today: date | None = None) -> bool:
     """The single writer of decisions. False when the item is not open (double POST, superseded, unknown)."""
     if action not in ("approve", "reject", "edit"):
         raise ValueError(f"unknown action {action!r}")
-    if action == "edit" and (value is None or not str(value).strip()):
-        raise ValueError("enter a value to save")
     with pool.connection() as c, c.transaction():
         c.execute(LOCK)
         it = c.execute("SELECT * FROM review_items WHERE id = %s FOR UPDATE", (item_id,)).fetchone()
@@ -250,9 +267,13 @@ def decide(pool, item_id: int, action: str, value=None, actor: str = "human", to
                 raise ValueError("near-duplicates are merged (approve) or kept separate (reject)")
             v = "merge" if action == "approve" else "keep_separate"
         else:
-            # AI never writes a value outside the candidates: an unmatched suggestion falls back to the baseline
+            if action == "edit" and (value is None or not str(value).strip()):
+                raise ValueError("enter a value to save")
+            # AI never writes a value outside the candidates: an unmatched suggestion falls back to the baseline;
+            # ZIPs and date orders are text ("02134" is not "2134")
+            same = (lambda a, b: str(a) == str(b)) if kind in ("zip", "date_batch") else _eq
             s = sug.get("value") if sug else None
-            v = {"approve": s if s is not None and any(o is not None and _eq(s, o) for o in _options(p)) else p.get("baseline"),
+            v = {"approve": s if s is not None and any(o is not None and same(s, o) for o in _options(p)) else p.get("baseline"),
                  "reject": p.get("baseline"), "edit": value}[action]
             if kind == "date_batch" and v not in ("dmy", "mdy"):
                 return False  # nothing to apply: the item stays open
@@ -288,19 +309,19 @@ def _check(kind, v):
         if v not in ("dmy", "mdy"):
             raise ValueError("date order must be dmy or mdy")
         return v
-    f = parse_number(str(v))
-    if f is None or f < 0:
+    f = float(str(v).replace(",", "").replace("$", "").strip())
+    if not math.isfinite(f) or f < 0:
         raise ValueError("value must be a non-negative number")
     return f
 
 
 def add_comment(pool, item_id: int, body: str) -> None:
     if body and body.strip():
-        with pool.connection() as c:
-            if not c.execute("INSERT INTO comments (item_id, body) SELECT %s, %s "  # one statement: no check-then-insert race
-                             "WHERE (SELECT count(*) FROM comments WHERE item_id = %s) < %s",
-                             (item_id, body.strip(), item_id, MAX_COMMENTS)).rowcount:
+        with pool.connection() as c, c.transaction():
+            c.execute("SELECT pg_advisory_xact_lock(4243, %s)", (item_id,))  # one writer per item: count + insert is exact
+            if c.execute("SELECT count(*) AS n FROM comments WHERE item_id = %s", (item_id,)).fetchone()["n"] >= MAX_COMMENTS:
                 raise ValueError(f"This item already has {MAX_COMMENTS} comments.")
+            c.execute("INSERT INTO comments (item_id, body) VALUES (%s, %s)", (item_id, body.strip()))
 
 
 def save_suggestion(pool, item_id: int, suggestion: dict | None, thread_id: str) -> None:

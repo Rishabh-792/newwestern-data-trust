@@ -177,6 +177,8 @@ def landing(request: Request, error: str | None = None, status: int = 200):
 def scorecard_run(request: Request, tasks: BackgroundTasks, provider: str = Form()):
     if provider not in [*ai.available_providers(), "none"]:
         return landing(request, "Unknown or unconfigured provider.", 400)
+    if provider != "none" and ai.budget_left(pool()) < 2:  # a run is two AI runs; refused before it takes the slot
+        return landing(request, "Daily AI budget reached; run skipped.", 429)
     if not evalrun.claim(pool(), provider):
         return landing(request, f"{provider} was already run: once per 10 minutes per provider.", 429)
     tasks.add_task(evalrun.run_and_save, pool(), provider, evalrun.next_seed(pool(), provider))
@@ -210,12 +212,12 @@ def upload(request: Request, file: UploadFile, background: BackgroundTasks, prov
 
 
 @app.get("/queue", response_class=HTMLResponse)
-def queue(request: Request, page: int = Query(1, ge=1)):
+def queue(request: Request, page: int = Query(1, ge=1, le=10**6)):
     ids = persist.item_ids(pool(), page=page)
     items = [with_thread(persist.get_item(pool(), i)) for i in ids[:persist.PAGE]]
     houses = [(h, list(g)) for h, g in groupby(items, key=lambda it: it["house_id"])]
     return templates.TemplateResponse(request, "queue.html", {
-        "houses": houses, "open_count": persist.open_count(pool()), "next_page": page + 1 if len(ids) > persist.PAGE else None})
+        "houses": houses, "page": page, "open_count": persist.open_count(pool()), "next_page": page + 1 if len(ids) > persist.PAGE else None})
 
 
 def _card(request: Request, item_id: int, error: str | None = None, status: int = 200,
@@ -262,7 +264,7 @@ def comment(request: Request, item_id: int, body: str = Form("")):
 
 
 @app.get("/houses/{house_id}", response_class=HTMLResponse)
-def house(request: Request, house_id: str, page: int = Query(1, ge=1)):
+def house(request: Request, house_id: str, page: int = Query(1, ge=1, le=10**6)):
     g = persist.golden_row(pool(), house_id)
     events = persist.house_history(pool(), house_id, page)
     if g is None and not events and page == 1:
@@ -271,7 +273,7 @@ def house(request: Request, house_id: str, page: int = Query(1, ge=1)):
     items = [with_thread(persist.get_item(pool(), i)) for i in ids[:persist.PAGE]]
     more = len(ids) > persist.PAGE or len(events) > persist.PAGE
     return templates.TemplateResponse(request, "house.html", {
-        "house_id": house_id, "g": g, "events": events[:persist.PAGE], "items": items,
+        "house_id": house_id, "g": g, "events": events[:persist.PAGE], "items": items, "page": page,
         "next_page": page + 1 if more else None})
 
 

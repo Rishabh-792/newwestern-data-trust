@@ -35,6 +35,7 @@
     {% if e.reason %}<span class="note">{{ e.reason }}</span>{% endif %}</li>
   {% endfor %}
 </ol>
+{% elif page > 1 %}<p class="note">No more items on this page. <a href="/houses/{{ house_id }}">Back to the first page</a>.</p>
 {% else %}<p class="note">No changes recorded yet.</p>{% endif %}
 {% if next_page %}<p><a href="/houses/{{ house_id }}?page={{ next_page }}">Next</a></p>{% endif %}
 </div>

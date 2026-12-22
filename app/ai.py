@@ -73,9 +73,12 @@ _SYSTEM = (
 )
 
 
+MAX_PROMPT = 20_000  # characters; a bigger prompt is never sent and never spends budget
+
+
 def _call(provider: str, schema: type[BaseModel], user: str):
     """Parsed schema instance, or None on parse error / exception / oversized prompt (no call, no spend)."""
-    if len(user) > 20_000:
+    if len(user) > MAX_PROMPT:
         return None
     try:
         with _SEM:
@@ -87,9 +90,19 @@ def _call(provider: str, schema: type[BaseModel], user: str):
     return out["parsed"]
 
 
+def _limit() -> int:
+    return int(os.environ.get("AI_DAILY_CALL_BUDGET", "300"))
+
+
+def budget_left(pool) -> int:
+    with pool.connection() as conn:
+        row = conn.execute("SELECT count FROM ai_calls WHERE day = current_date").fetchone()
+    return _limit() - (row["count"] if row else 0)
+
+
 def spend(pool) -> bool:
     """Atomically take one call from today's budget; False when over budget."""
-    limit = int(os.environ.get("AI_DAILY_CALL_BUDGET", "300"))
+    limit = _limit()
     with pool.connection() as conn:
         row = conn.execute(
             "INSERT INTO ai_calls (day, count) VALUES (current_date, 1) "
@@ -101,14 +114,16 @@ def spend(pool) -> bool:
 def suggest(provider: str, item: dict, examples: list[dict], pool=None) -> Suggestion | None:
     if provider == "none":
         return None
+    user = json.dumps({"task": "Suggest a resolution for this review item.", "item": item,
+                       "past_decisions": examples}, default=str)
+    if len(user) > MAX_PROMPT:  # checked before spend: a call that cannot be sent costs no budget
+        return None
     if pool is not None:
         try:
             if not spend(pool):
                 return None
         except Exception:
             return None  # broken budget = exhausted
-    user = json.dumps({"task": "Suggest a resolution for this review item.", "item": item,
-                       "past_decisions": examples}, default=str)
     s = _call(provider, Suggestion, user)
     if s is not None and s.action == "pick_value":
         for c in item.get("candidates", []):  # write the candidate's own value, never the model's string
@@ -136,6 +151,12 @@ def verify(item: dict, s: Suggestion) -> bool:
     return s.action == "keep_separate" and item["kind"] == "near_dup"  # edit is never allowed for AI
 
 
+def city_prompt(unresolved: list[str], known: list[str]) -> str:
+    return json.dumps({"task": "For each input, return the matching city from known_cities "
+                       "(misspelling fix) or null if none clearly matches.",
+                       "inputs": unresolved, "known_cities": known})
+
+
 def ai_city_fn(provider: str) -> Callable[[list[str], list[str]], dict[str, CityFix]]:
     def run(unresolved: list[str], known: list[str]) -> dict[str, CityFix]:
         if not unresolved or not known:
@@ -150,10 +171,7 @@ def ai_city_fn(provider: str) -> Callable[[list[str], list[str]], dict[str, City
                            confidence=(Literal["low", "medium", "high"], "low"),
                            reason=(str, ""))
         Fixes = create_model("CityFixes", fixes=(list[Fix], ...))
-        user = json.dumps({"task": "For each input, return the matching city from known_cities "
-                           "(misspelling fix) or null if none clearly matches.",
-                           "inputs": unresolved, "known_cities": known})
-        parsed = _call(provider, Fixes, user)
+        parsed = _call(provider, Fixes, city_prompt(unresolved, known))
         if parsed is None:
             return {}
         return {f.input: CityFix(f.city, f.confidence, f.reason) for f in parsed.fixes}
