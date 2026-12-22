@@ -277,6 +277,8 @@ def decide(pool, item_id: int, action: str, value=None, actor: str = "human", to
                  "reject": p.get("baseline"), "edit": value}[action]
             if kind == "date_batch" and v not in ("dmy", "mdy"):
                 return False  # nothing to apply: the item stays open
+            if action == "approve" and v is None:  # same rule as an empty edit: never write a null decision
+                raise ValueError("no suggestion matches a current candidate; pick a value instead")
             v = _check(kind, v)
         c.execute("INSERT INTO decisions (item_id, house_id, field, value, fingerprint, actor, action) "
                   "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (item_id) DO NOTHING",

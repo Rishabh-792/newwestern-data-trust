@@ -289,5 +289,7 @@ def test_r89_zip_approve_compares_as_strings(pool):
     with pool.connection() as c:
         c.execute("UPDATE review_items SET payload = payload || '{\"options\": [\"02134\"]}'::jsonb, "
                   "ai_suggestion = '{\"action\": \"pick_value\", \"value\": \"2134\"}'::jsonb WHERE id = %s", (it["id"],))
-    assert persist.decide(pool, it["id"], "approve", today=TODAY)
-    assert q(pool, "SELECT value FROM decisions WHERE item_id = %s", it["id"]) == [{"value": None}]
+    with pytest.raises(ValueError, match="no suggestion"):  # nothing valid to approve: refused, item stays open
+        persist.decide(pool, it["id"], "approve", today=TODAY)
+    assert q(pool, "SELECT count(*) AS n FROM decisions WHERE item_id = %s", it["id"])[0]["n"] == 0
+    assert q(pool, "SELECT status FROM review_items WHERE id = %s", it["id"]) == [{"status": "open"}]
