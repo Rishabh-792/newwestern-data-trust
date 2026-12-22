@@ -68,3 +68,10 @@ def test_neardup_once_per_house_and_not_when_merged():
 def test_city_case_insensitive_block():
     h, nd = run([row(0, "5 Walnut St", "P1", city="Dallas"), row(1, "5 Walnot St", "P1", city="dallas")])
     assert h[0] == h[1]
+
+
+def test_pipe_in_components_sanitized_and_malformed_known_skipped():
+    r = row(0, "5 Wal|nut St", city="Dal|las")
+    assert len(house_key("TX", r.city, r.key).split("|")) == 5
+    h, nd = run([r], {"bad": "HB"})
+    assert len(h) == 1 and not nd

@@ -42,7 +42,8 @@ class NearDup:
 
 
 def house_key(state: str, city: str | None, key: AddressKey) -> str:
-    return f"{state.upper()}|{(city or '').lower()}|{key.number}|{key.street}|{key.unit or ''}"
+    parts = [state.upper(), (city or "").lower(), key.number, key.street, key.unit or ""]
+    return "|".join(" ".join(p.replace("|", " ").split()) for p in parts)
 
 
 def levenshtein(a: str, b: str) -> int:
@@ -107,7 +108,10 @@ def assign_houses(rows, known, new_id: Callable[[], str]):
                 cand.setdefault(out[o.idx], NearDup(o.idx, r.idx, f"street '{o.key.street}' ~ '{r.key.street}', ids differ"))
             if merged is None:
                 for k, hid in known.items():  # earlier imports: no raw id, so review only
-                    st, ci, no, street, un = k.split("|")
+                    parts = k.split("|", 4)
+                    if len(parts) != 5:
+                        continue
+                    st, ci, no, street, un = parts
                     if (st, ci, no, un) == block and street != r.key.street and hid not in cand and _near(street, r.key.street):
                         cand[hid] = NearDup(r.idx, None, f"street '{street}' ~ '{r.key.street}', known house", hid)
                 near.extend(cand.values())
