@@ -12,7 +12,7 @@ from app.dedupe import NormRow, assign_houses, house_key, levenshtein
 from app.normalize import (_NUMERIC, address_key, canonical_city, canonical_source, clean_text,
                            learn_date_order, parse_date, parse_number)
 from app.resolve import CONFLICT_FIELDS, REQUIRED, Decision, HouseResult, resolve_house
-from app.validate import FieldIssue, check_bounds, fix_zip, ratio_checks, reject_value, suspicious
+from app.validate import FieldIssue, check_bounds, fix_zip, column_stats, ratio_checks, reject_value, suspicious
 
 # ponytail: closed list taken from the seed; extend when new cities appear
 KNOWN_CITIES = ["Atlanta", "Fort Worth", "Kansas City", "Houston", "Dallas", "Memphis", "Indianapolis", "Newark", "Boston"]
@@ -115,8 +115,9 @@ def run(rows: list[dict], known: dict[str, str], decisions: dict[tuple[str, str]
 
     # suspicious values stay but cannot outvote clean ones
     cols = {f: [r.fields[f] for r in norm if r.fields[f] is not None] for f in VALUE_FIELDS}
+    stats = {f: column_stats(c) for f, c in cols.items()}
     for r in norm:
-        flags = [(f, why) for f in VALUE_FIELDS if r.fields[f] is not None and (why := suspicious(f, r.fields[f], cols[f]))]
+        flags = [(f, why) for f in VALUE_FIELDS if r.fields[f] is not None and (why := suspicious(f, r.fields[f], cols[f], stats[f]))]
         flags += [("list_price" if w.startswith("price/ARV") else "sqft", w)
                   for w in ratio_checks(r.fields["list_price"], r.fields["arv_estimate"], r.fields["sqft"])]
         r.issues += [FieldIssue(f, "suspicious", r.fields[f], None, w, r.idx) for f, w in flags]

@@ -34,14 +34,21 @@ def reject_value(field: str, v: float | None) -> str | None:
     return None
 
 
-def suspicious(field: str, v: float, column: list[float]) -> str | None:
+def column_stats(column: list[float]) -> tuple[int, float, float]:
+    """(n, median, MAD) of the log column; compute once per field, not per row."""
+    logs = [math.log(x) for x in column if x and x > 0]
+    if len(logs) < 3:
+        return len(logs), 0.0, 0.0
+    med = statistics.median(logs)
+    return len(logs), med, statistics.median(abs(x - med) for x in logs)
+
+
+def suspicious(field: str, v: float, column: list[float], stats: tuple[int, float, float] | None = None) -> str | None:
     if field == "sqft" and not 300 <= v <= 15000:
         return "sqft outside 300-15000"
-    logs = [math.log(x) for x in column if x and x > 0]
-    if v <= 0 or len(logs) < 3:
+    n, med, mad = stats or column_stats(column)
+    if v <= 0 or n < 3:
         return None
-    med = statistics.median(logs)
-    mad = statistics.median(abs(x - med) for x in logs)
     if mad == 0:  # only the range rule applies
         return None
     if abs(0.6745 * (math.log(v) - med) / mad) > 3.5:
