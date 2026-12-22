@@ -54,3 +54,18 @@ def test_bad_bounds_rejected():
     issues = check_bounds({"beds": 20, "baths": 2.3, "year_built": 1700}, date(2026, 12, 21))
     assert {i.field for i in issues if i.kind == "rejected"} == {"beds", "baths", "year_built"}
     assert check_bounds({"beds": None, "baths": 2.5}, date(2026, 12, 21)) == []
+
+
+def test_zip_multi_sibling_falls_to_unique_city():
+    assert fix_zip("6414", "MO", {"64147"}, {"64147", "64148"}) == ("64147", "filled_city")
+
+
+def test_suspicious_edges():
+    assert suspicious("sqft", 250, [1500, 1800, 2000, 2500]) == "sqft outside 300-15000"
+    # MAD == 0: z-score skipped, range rule only
+    assert suspicious("sqft", 2000, [2000, 2000, 2000, 2000]) is None
+    assert suspicious("list_price", 5_000_000, [100_000] * 4) is None
+    assert suspicious("sqft", 20000, [2000, 2000, 2000, 2000]) == "sqft outside 300-15000"
+    # fewer than 3 values: no z-score, range rule still applies
+    assert suspicious("list_price", 5_000_000, [100_000, 120_000]) is None
+    assert suspicious("sqft", 250, [1500, 1800]) == "sqft outside 300-15000"
