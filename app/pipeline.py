@@ -174,7 +174,8 @@ def run(rows: list[dict], known: dict[str, str], decisions: dict[tuple[str, str]
         if order[sep] is None:
             amb = [i for i, s in enumerate(raw_dates) if (m := _NUMERIC.match(s)) and m[2] == sep
                    and parse_date(s, {})[1] == "ambiguous"]
-            seeds.append(ReviewSeed(None, "date_batch", {"separator": sep, "rows": amb}))
+            if amb:  # only when there are rows to decide
+                seeds.append(ReviewSeed(None, "date_batch", {"separator": sep, "rows": amb}))
 
     issues = [i for r in norm for i in r.issues]
     return Result(houses, row_house, issues, seeds, quarantined, order,
