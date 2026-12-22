@@ -83,3 +83,11 @@ def test_same_source_same_batch_two_prices_conflicts():
 
 def test_fingerprint_int_float_equal():
     assert fingerprint([(341000, "a", "r")]) == fingerprint([(341000.0, "b", "r")])
+
+
+def test_new_conflict_keeps_latest_human_value_as_value_and_baseline():
+    c = resolve_house(tie(), {}).conflicts[0]
+    d = {"list_price": [Decision("H", "list_price", 322000, fingerprint(c.candidates), "me")]}
+    r = resolve_house(tie() + [full(2, "partner", list_price=330000)], d)
+    assert r.values["list_price"] == 322000 and r.methods["list_price"] == "human"
+    assert r.conflicts[0].baseline == 322000 and r.complete
