@@ -1,0 +1,165 @@
+import csv
+import io
+from datetime import date
+from pathlib import Path
+
+from app import persist
+
+SEED = Path(__file__).resolve().parent.parent / "data" / "messy-properties.csv"
+TODAY = date(2026, 12, 21)
+HDR = "record_id,id,address,city,state,zip,list_price,source\n"
+
+
+def q(pool, sql, *args):
+    with pool.connection() as c:
+        return c.execute(sql, args).fetchall()
+
+
+def seed(pool):
+    return persist.import_file(pool, "messy-properties.csv", SEED.read_bytes(), TODAY)
+
+
+def partner_ash(pool, price, rid):
+    data = (HDR + f"{rid},P030,4347 Ash Ave,Indianapolis,IN,46291,{price},Partner Feed\n").encode()
+    return persist.import_file(pool, f"{rid}.csv", data, TODAY)
+
+
+def price_items(pool, status="open"):
+    return q(pool, "SELECT * FROM review_items WHERE kind = 'price' AND status = %s ORDER BY id", status)
+
+
+def golden(pool):
+    return {g["house_id"]: g for g in q(pool, "SELECT * FROM golden")}
+
+
+def test_import_seed_creates_120_golden_and_1_price_item(pool):
+    seed(pool)
+    g = golden(pool)
+    assert len(g) == 120
+    [item] = price_items(pool)
+    assert "4347 ash" in item["payload"]["address"].lower() and item["field"] == "list_price"
+    ash = g[item["house_id"]]
+    assert ash["values"]["list_price"] is None and ash["methods"]["list_price"] == "conflict"
+    assert len(q(pool, "SELECT 1 FROM review_items WHERE kind = 'zip' AND status = 'open'")) == 9
+    assert q(pool, "SELECT DISTINCT actor FROM audit_events") == [{"actor": "rule"}]
+
+
+def test_reimport_same_file_is_idempotent(pool):
+    b1 = seed(pool)
+    before = golden(pool), q(pool, "SELECT * FROM review_items ORDER BY id"), q(pool, "SELECT count(*) FROM audit_events")
+    assert seed(pool) == b1
+    persist.recompute(pool, TODAY)  # nothing changed -> no golden/audit/item churn
+    assert (golden(pool), q(pool, "SELECT * FROM review_items ORDER BY id"),
+            q(pool, "SELECT count(*) FROM audit_events")) == before
+    assert len(q(pool, "SELECT 1 FROM batches")) == 1
+
+
+def test_decide_edit_sets_value_and_audits_human(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    assert persist.decide(pool, item["id"], "edit", "322000", today=TODAY)
+    ash = golden(pool)[item["house_id"]]
+    assert ash["values"]["list_price"] == 322000 and ash["methods"]["list_price"] == "human"
+    ev = q(pool, "SELECT * FROM audit_events WHERE house_id = %s AND field = 'list_price' AND actor = 'human'",
+           item["house_id"])
+    assert len(ev) == 1 and ev[0]["value_to"] == 322000 and ev[0]["item_id"] == item["id"]
+    assert price_items(pool) == [] and len(price_items(pool, "decided")) == 1
+
+
+def test_decide_twice_writes_one_decision(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    assert persist.decide(pool, item["id"], "approve", None, today=TODAY)  # no suggestion -> baseline
+    assert not persist.decide(pool, item["id"], "approve", None, today=TODAY)
+    assert len(q(pool, "SELECT 1 FROM decisions")) == 1
+    assert len(q(pool, "SELECT 1 FROM audit_events WHERE actor = 'human'")) == 1
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 341000
+
+
+def test_human_decision_survives_higher_precedence_reimport(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
+    partner_ash(pool, 341000, "R9001")  # same candidate set, now a 2-source majority for 341000
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 322000
+    assert price_items(pool) == []
+    partner_ash(pool, 330000, "R9002")  # new conflicting value -> new review item
+    [new] = price_items(pool)
+    assert new["id"] != item["id"] and new["house_id"] == item["house_id"]
+    assert 330000 in {c["value"] for c in new["payload"]["candidates"]}
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] is None
+
+
+def test_rollback_restores_previous_golden(pool):
+    seed(pool)
+    before = {h: g["values"] for h, g in golden(pool).items()}
+    [item] = price_items(pool)
+    b2 = partner_ash(pool, 341000, "R9001")
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 341000
+    assert price_items(pool) == []
+    persist.rollback(pool, b2, today=TODAY)
+    assert {h: g["values"] for h, g in golden(pool).items()} == before
+    assert [i["id"] for i in price_items(pool)] == [item["id"]]  # same item reopened
+    ev = q(pool, "SELECT * FROM audit_events WHERE batch_id = %s AND field = 'list_price' ORDER BY id", b2)
+    assert [(e["value_from"], e["value_to"]) for e in ev] == [(None, 341000), (341000, None)]
+    assert "rollback" in ev[1]["reason"]
+
+
+def test_reset_demo_reimports_seed_and_bumps_gen(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
+    gen = q(pool, "SELECT coalesce((SELECT gen FROM workspace), 0) AS g")[0]["g"]
+    persist.reset_demo(pool, today=TODAY)
+    assert q(pool, "SELECT gen FROM workspace") == [{"gen": gen + 1}]
+    assert len(golden(pool)) == 120 and len(price_items(pool)) == 1
+    assert q(pool, "SELECT count(*) AS n FROM decisions") == [{"n": 0}]
+    assert len(q(pool, "SELECT 1 FROM batches")) == 1
+
+
+def test_export_csv_has_ai_corrected_and_house_id_columns(pool):
+    seed(pool)
+    rows = list(csv.DictReader(io.StringIO(persist.export_csv(pool))))
+    assert len(rows) == 120
+    assert {"house_id", "ai_corrected", "complete", "list_price", "zip", "history"} <= set(rows[0])
+    assert all(r["history"] == f"/houses/{r['house_id']}" for r in rows)
+    persist.import_file(pool, "x.csv", (HDR + "R1,P1,=HYPERLINK(1),Dallas,TX,75201,100000,county\n").encode(), TODAY)
+    assert "'=HYPERLINK(1)" in persist.export_csv(pool)  # no formula injection into spreadsheets
+
+
+def test_quality_pct_counts_incomplete_and_open(pool):
+    seed(pool)
+    g = golden(pool)
+    open_houses = {i["house_id"] for i in q(pool, "SELECT house_id FROM review_items WHERE status = 'open'")}
+    good = sum(1 for h, r in g.items() if r["complete"] and h not in open_houses)
+    assert 0 < good < sum(r["complete"] for r in g.values())  # open items and incomplete both count against
+    s = persist.landing_stats(pool)
+    assert s["quality_pct"] == round(100 * good / 120, 1)
+    assert s["open_items"] == 10 and s["summary"]["rows"] == 187 and s["imports"][0]["filename"] == "messy-properties.csv"
+    [item] = price_items(pool)
+    persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
+    assert persist.landing_stats(pool)["quality_pct"] == round(100 * (good + 1) / 120, 1)
+    persist.import_file(pool, "q.csv", b"address,city,state,list_price,source\n,Dallas,TX,100000,county\n", TODAY)
+    assert persist.landing_stats(pool)["quality_pct"] == round(100 * (good + 1) / 121, 1)  # quarantined row counts
+
+
+def test_date_batch_zip_and_near_dup_decisions_apply(pool):
+    rows = ["R1,P1,100 Maple St,Dallas,TX,75201,100000,county,13-01-2026",
+            "R2,P2,100 Mapel St,Dallas,TX,75201,100000,legacy,01-13-2026",
+            "R3,P3,200 Oak St,Dallas,TX,75201,150000,county,05-06-2026",
+            "R4,P4,400 Elm St,Dallas,TX,75202,150000,county,",
+            "R5,P5,500 Elm St,Dallas,TX,7520,150000,county,"]
+    persist.import_file(pool, "t.csv", ("\n".join([HDR.strip() + ",listed_date", *rows]) + "\n").encode(), TODAY)
+    items = {i["kind"]: i for i in q(pool, "SELECT * FROM review_items WHERE status = 'open'")}
+    assert set(items) == {"date_batch", "zip", "near_dup"} and len(golden(pool)) == 5
+    by_addr = lambda: {g["values"]["address"]: g for g in golden(pool).values()}
+    assert by_addr()["200 Oak St"]["values"]["listed_date"] is None
+
+    assert persist.decide(pool, items["date_batch"]["id"], "edit", "dmy", today=TODAY)
+    assert by_addr()["200 Oak St"]["values"]["listed_date"] == "2026-06-05"
+    assert persist.decide(pool, items["zip"]["id"], "edit", "75202", today=TODAY)
+    assert by_addr()["500 Elm St"]["values"]["zip"] == "75202"
+    assert [i["kind"] for i in q(pool, "SELECT kind FROM review_items WHERE status = 'open'")] == ["near_dup"]
+    assert persist.decide(pool, items["near_dup"]["id"], "approve", None, today=TODAY)
+    assert len(golden(pool)) == 4 and q(pool, "SELECT 1 FROM review_items WHERE status = 'open'") == []
+    assert persist.get_item(pool, items["near_dup"]["id"])["status"] == "decided"
