@@ -1,3 +1,8 @@
 {% extends "base.html" %}
-{% block title %}Review item {{ it.id }} · Property data trust{% endblock %}
-{% block main %}{% include "_item.html" %}{% endblock %}
+{% block title %}Review item {{ it.id }}, Property data trust{% endblock %}
+{% block main %}
+<div class="column">
+<h1>Review item {{ it.id }}</h1>
+<div class="cards" aria-live="polite">{% include "_item.html" %}</div>
+</div>
+{% endblock %}

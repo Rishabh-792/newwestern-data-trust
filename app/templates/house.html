@@ -1,37 +1,40 @@
 {% extends "base.html" %}
-{% block title %}{{ house_id }} · Property data trust{% endblock %}
+{% block title %}{{ g["values"].address if g else house_id }}, Property data trust{% endblock %}
 {% block main %}
+<div class="column">
 <h1>{{ g["values"].address if g else house_id }}</h1>
-<p class="lede">House {{ house_id }}{% if g %}: {{ "complete" if g.complete else "missing required fields" }}{% if g.ai_corrected %}, AI corrected a value{% endif %}{% else %}: no longer in the golden table{% endif %}.</p>
+<p class="lede">House {{ house_id }}{% if g %}:
+  {% if g.complete %}<span class="chip ready">Complete</span>{% else %}<span class="chip decide">Missing required fields</span>{% endif %}
+  {% if g.ai_corrected %}<span class="chip">AI corrected a value</span>{% endif %}
+  {% else %}: no longer in the golden table.{% endif %}</p>
 
 {% if g %}
 <h2>Golden record</h2>
-<table>
-  <thead><tr><th>Field</th><th>Value <small>(how decided, source)</small></th></tr></thead>
+<div class="scroll"><table class="record">
+  <thead><tr><th scope="col">Field</th><th scope="col">Value</th><th scope="col">How decided</th></tr></thead>
   <tbody>
   {% for f, v in g["values"] | dictsort %}
-    <tr><td>{{ f | replace("_", " ") }}</td>
-        <td>{{ v | num }} <small>{{ g.methods.get(f, "") }}{% if g.sources.get(f) %}, {{ g.sources.get(f) }}{% endif %}</small></td></tr>
+    <tr><th scope="row">{{ f | replace("_", " ") | capitalize }}</th><td>{{ v | num }}</td>
+        <td class="note">{{ g.methods.get(f, "") }}{% if g.sources.get(f) %}, {{ g.sources.get(f) }}{% endif %}</td></tr>
   {% endfor %}
   </tbody>
-</table>
+</table></div>
 {% endif %}
 
 {% if items %}
 <h2>Review items</h2>
-{% for it in items %}{% include "_item.html" %}{% endfor %}
+<div class="cards" aria-live="polite">{% for it in items %}{% include "_item.html" %}{% endfor %}</div>
 {% endif %}
 
 <h2>History</h2>
 {% if events %}
 <ol class="timeline">
   {% for e in events %}
-  <li class="actor-{{ e.actor }}">
-    <time>{{ e.created_at.strftime("%b %d %H:%M") }}</time>
-    <strong>{{ e.field }}</strong> {{ e.value_from | num }} to {{ e.value_to | num }}
-    <span class="tag tag-{{ e.actor }}">{{ e.actor }}</span> <span class="meta">{{ e.reason }}</span>
-  </li>
+  <li><strong>{{ e.field | replace("_", " ") | capitalize }}</strong> <time>{{ e.created_at.strftime("%b %d, %H:%M") }}</time>
+    <span class="change">{{ e.value_from | num }} to {{ e.value_to | num }} <span class="chip{{ ' decide' if e.actor == 'human' }}">{{ e.actor }}</span></span>
+    {% if e.reason %}<span class="note">{{ e.reason }}</span>{% endif %}</li>
   {% endfor %}
 </ol>
-{% else %}<p>No changes recorded yet.</p>{% endif %}
+{% else %}<p class="note">No changes recorded yet.</p>{% endif %}
+</div>
 {% endblock %}

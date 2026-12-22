@@ -164,7 +164,8 @@ def landing(request: Request, error: str | None = None, status: int = 200):
     src = s["sources"]
     worst = max(src, key=lambda k: src[k]["fixed_share"] + src[k]["rejected_share"], default=None)
     return templates.TemplateResponse(request, "landing.html", {
-        "s": s, "worst": worst, "card": scorecard(), "error": error,
+        "s": s, "worst": worst, "card": scorecard(), "error": error, "parcels": persist.golden_status(pool()),
+        "open_count": s["open_items"],
         "runs": evalrun.latest_runs(pool()), "providers": ai.available_providers() + ["none"],
         "provider": provider_choice(request)}, status_code=status)
 
@@ -210,7 +211,7 @@ def queue(request: Request):
     # ponytail: a few queries per item (item + thread state); a joined reader if queues ever reach hundreds
     items = [with_thread(persist.get_item(pool(), i)) for i in persist.item_ids(pool())]
     houses = [(h, list(g)) for h, g in groupby(items, key=lambda it: it["house_id"])]
-    return templates.TemplateResponse(request, "queue.html", {"houses": houses})
+    return templates.TemplateResponse(request, "queue.html", {"houses": houses, "open_count": len(items)})
 
 
 def _card(request: Request, item_id: int, error: str | None = None, status: int = 200,

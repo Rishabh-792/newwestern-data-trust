@@ -1,105 +1,111 @@
 {# One review item card. Swapped in place by htmx after decide/comment. #}
-{% set kinds = {"price": "Conflicting prices", "physical": "Conflicting " ~ (it.field or "value"),
-                "zip": "ZIP needs a choice", "near_dup": "Possible duplicate house",
-                "date_batch": "Ambiguous date format"} %}
+{% set kinds = {"price": "Price", "physical": {"sqft": "Size"}.get(it.field, (it.field or "Value") | replace("_", " ") | capitalize),
+                "zip": "ZIP", "near_dup": "Possible duplicate", "date_batch": "Date format"} %}
+{% set dates = {"dmy": ("Day first", "DD/MM"), "mdy": ("Month first", "MM/DD")} %}
 {% set sug = it.ai_suggestion %}
 {% set open = it.status == "open" %}
-<article class="item kind-{{ it.kind }}" id="item-{{ it.id }}"{% if it.thinking %}
+{% set dec = it.decision %}
+{% macro decide(id, action, value=none) -%}
+<form method="post" action="/items/{{ id }}/decide" hx-post="/items/{{ id }}/decide" hx-target="#item-{{ id }}" hx-swap="outerHTML">
+  <input type="hidden" name="action" value="{{ action }}">{% if value is not none %}<input type="hidden" name="value" value="{{ value }}">{% endif %}
+  {{ caller() }}</form>
+{%- endmacro %}
+<article class="card is-{{ it.status }}" id="item-{{ it.id }}" aria-labelledby="item-{{ it.id }}-h"{% if it.thinking %}
          hx-get="/items/{{ it.id }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
-  <header>
-    <strong>{{ kinds.get(it.kind, it.kind) }}</strong>
-    {% if not open %}<span class="tag tag-{{ it.status }}">{{ it.status | capitalize }}</span>{% endif %}
+  <header class="card-head">
+    <h2 id="item-{{ it.id }}-h">{{ it.address or ("Whole import" if not it.house_id else it.house_id) }}</h2>
+    <span class="chip{{ " decide" if open }}">{{ kinds.get(it.kind, it.kind) }}</span>
+    {% if it.house_id and request.url.path != "/houses/" ~ it.house_id %}<a href="/houses/{{ it.house_id }}" class="card-link" aria-label="History of {{ it.address or it.house_id }}">History</a>{% endif %}
   </header>
-  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+
+  {% if not open %}
+  <p class="outcome">{% if it.status == "superseded" %}Superseded by a newer import.
+    {% elif dec %}{% set who = "you" if dec.actor == "human" else dec.actor %}
+      {%- if dec.value == "merge" %}Merged into one house by {{ who }}.
+      {%- elif dec.value == "keep_separate" %}Kept separate by {{ who }}.
+      {%- else %}Decided <strong>{{ dates[dec.value][0] if dec.value in dates else dec.value | num }}</strong> by {{ who }}.{% endif %}
+    {% else %}Decided.{% endif %}</p>
+  {% else %}
 
   {% if it.kind in ("price", "physical") %}
-    {% set rejected = it.rejected or [] %}
-    <ul class="candidates">
-      {% for c in it.candidates %}
-      <li><span class="val">{{ c.value | num }}</span> <span class="src">{{ c.source }}</span>
-        {% if open %}<form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
-              hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
-          <input type="hidden" name="action" value="edit"><input type="hidden" name="value" value="{{ c.value }}">
-          <button class="outline secondary small">Use this</button></form>{% endif %}
-      </li>
-      {% endfor %}
-      {% for v in rejected %}<li class="rejected"><s>{{ v | num }}</s> <span class="src">rejected as a placeholder</span></li>{% endfor %}
-    </ul>
-    <p class="meta">Rule baseline (majority, then source precedence): <strong>{{ it.baseline | num }}</strong></p>
+  <div class="tiles">
+    {% for c in it.candidates %}
+    {% call decide(it.id, "edit", c.value) %}<button class="tile" aria-label="Use this: {{ c.value | num }} from {{ c.source }}">
+      <span class="tile-val">{{ c.value | num }}</span><span class="tile-src">{{ c.source }}</span></button>{% endcall %}
+    {% endfor %}
+    {% for v in it.rejected or [] %}<div class="tile is-rejected"><s class="tile-val">{{ v | num }}</s><span class="tile-src">Rejected placeholder</span></div>{% endfor %}
+  </div>
+  <p class="note">Rule baseline (majority, then source precedence): <strong>{{ it.baseline | num }}</strong></p>
   {% elif it.kind == "zip" %}
-    <p>{{ it.address }}: source sent <strong>{{ it.zip or "nothing" }}</strong>, which matches several ZIPs in this city.</p>
+  <p>The source sent <strong>{{ it.zip or "nothing" }}</strong>, which matches several ZIPs in this city.</p>
+  <div class="tiles">{% for o in it.options %}
+    {% call decide(it.id, "edit", o) %}<button class="tile" aria-label="Use this: ZIP {{ o }}"><span class="tile-val">{{ o }}</span></button>{% endcall %}
+  {% endfor %}</div>
   {% elif it.kind == "near_dup" %}
-    <p>{{ it.address_a }}<br>{{ it.address_b or "an existing house" }}</p>
-    <p class="meta">{{ it.reason }}</p>
+  <p class="pair"><span>{{ it.address_a }}</span><span>{{ it.address_b or "an existing house" }}</span></p>
+  <p class="note">{{ it.reason }}</p>
   {% elif it.kind == "date_batch" %}
-    <p>{{ it.rows | length }} dates using "{{ it.separator }}" read either way (like 04{{ it.separator }}05). Pick how this file writes dates.</p>
+  <p>{{ it.rows | length }} dates using "{{ it.separator }}" read either way (like 04{{ it.separator }}05). Pick how this file writes dates.</p>
+  <div class="tiles">{% for o in it.options %}{% set lbl = dates.get(o, (o, "")) %}
+    {% call decide(it.id, "edit", o) %}<button class="tile" aria-label="Use this: {{ lbl[0] }}"><span class="tile-val">{{ lbl[0] }}</span><span class="tile-src">{{ lbl[1] }}</span></button>{% endcall %}
+  {% endfor %}</div>
   {% endif %}
 
   {% if it.kind != "date_batch" %}
-  <p class="ai">{% if it.thinking %}<span aria-busy="true">AI thinking…</span>
-    {% elif sug %}AI suggests <strong>{{ sug.value | num if sug.value is not none else sug.action }}</strong>
-    ({{ sug.confidence }} confidence): {{ sug.explanation }}{% else %}AI unsure{% endif %}</p>
-  {% set ex = it.examples or [] %}
-  {% if ex %}<p class="meta">Based on {{ ex | length }} past decision{{ "s" if ex | length != 1 }}:
-    {% for e in ex %}<a href="/items/{{ e.item_id }}">item {{ e.item_id }}</a> ({{ e.action }}{% if e.chosen is not none %} {{ e.chosen | num }}{% endif %}){{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
-  {% endif %}
-
-  {% if open %}
-  <div class="actions">
-    {% if it.kind == "near_dup" %}
-      {% for a, label in [("approve", "Merge into one house"), ("reject", "Keep separate")] %}
-      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
-            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
-        <input type="hidden" name="action" value="{{ a }}"><button class="{{ 'secondary' if a == 'reject' }}">{{ label }}</button></form>
-      {% endfor %}
-    {% elif it.kind in ("zip", "date_batch") %}
-      {% for o in it.options %}
-      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
-            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
-        <input type="hidden" name="action" value="edit"><input type="hidden" name="value" value="{{ o }}">
-        <button>{{ {"dmy": "Day first (DD/MM)", "mdy": "Month first (MM/DD)"}.get(o, o) }}</button></form>
-      {% endfor %}
-      {% if it.kind == "zip" %}
-      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
-            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
-        <input type="hidden" name="action" value="reject"><button class="secondary">Leave ZIP empty</button></form>
-      {% endif %}
+  <div class="ai">
+    {% if it.thinking %}<p class="ai-line"><span class="spinner" aria-hidden="true"></span>AI is reviewing…</p>
+    {% elif sug and sug.action != "unsure" %}
+    <p class="ai-line">AI suggests <strong>{{ sug.value | num if sug.value is not none else {"merge": "merging", "keep_separate": "keeping separate"}.get(sug.action, sug.action) }}</strong>
+      <span class="chip">{{ sug.confidence }} confidence</span></p>
+    {% if sug.explanation %}<p class="ai-why">{{ sug.explanation | truncate(200) }}</p>{% endif %}
     {% else %}
-      {% set accept = sug.value if sug and sug.value is not none else it.baseline %}
-      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
-            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
-        <input type="hidden" name="action" value="approve"><button>Approve {{ accept | num }}</button></form>
-      {% if sug %}
-      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
-            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
-        <input type="hidden" name="action" value="reject"><button class="secondary">Reject, keep {{ it.baseline | num }}</button></form>
-      {% endif %}
+    <p class="ai-line">AI is unsure{% if sug %} <span class="chip">{{ sug.confidence }} confidence</span>{% endif %}</p>
+    {% if sug and sug.explanation %}<p class="ai-why">{{ sug.explanation | truncate(200) }}</p>{% endif %}
     {% endif %}
-    {% if it.kind in ("price", "physical", "zip") %}
-    <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
-          hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="edit" role="group">
-      <input type="hidden" name="action" value="edit">
-      <input name="value" required inputmode="{{ 'numeric' if it.kind == 'zip' else 'decimal' }}"
-             aria-label="Correct value" placeholder="Type the correct value">
-      <button class="outline">Save edit</button>
-    </form>
-    {% endif %}
+    {% set ex = it.examples or [] %}
+    {% if ex %}<p class="note">Based on {{ ex | length }} past decision{{ "s" if ex | length != 1 }}:
+      {% for e in ex %}<a href="/items/{{ e.item_id }}">item {{ e.item_id }}</a> ({{ e.action }}{% if e.chosen is not none %} {{ e.chosen | num }}{% endif %}){{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
   </div>
   {% endif %}
 
+  <div class="actions">
+    {% if it.kind == "near_dup" %}
+      {% call decide(it.id, "approve") %}<button class="btn primary">Merge into one house</button>{% endcall %}
+      {% call decide(it.id, "reject") %}<button class="btn">Keep separate</button>{% endcall %}
+    {% elif it.kind == "zip" %}
+      {% call decide(it.id, "reject") %}<button class="btn">Leave ZIP empty</button>{% endcall %}
+    {% elif it.kind in ("price", "physical") %}
+      {% set accept = sug.value if sug and sug.value is not none else it.baseline %}
+      {% call decide(it.id, "approve") %}<button class="btn primary">Approve {{ accept | num }}</button>{% endcall %}
+      {% if sug %}{% call decide(it.id, "reject") %}<button class="btn">Reject, keep {{ it.baseline | num }}</button>{% endcall %}{% endif %}
+    {% endif %}
+  </div>
+  {% if it.kind in ("price", "physical", "zip") %}
+  <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
+        hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="group">
+    <input type="hidden" name="action" value="edit">
+    <label for="edit-{{ it.id }}" class="sr">Correct value</label>
+    <input id="edit-{{ it.id }}" name="value" required inputmode="{{ 'numeric' if it.kind == 'zip' else 'decimal' }}"
+           placeholder="Type the correct value" autocomplete="off">
+    <button class="btn">Save edit</button>
+  </form>
+  {% endif %}
+  {% endif %}
+
   {% if it.steps %}
-  <details class="steps"><summary>Review steps</summary>
-    <ol class="timeline">{% for st in it.steps %}<li><strong>{{ st.node }}</strong>{% if st.note %} <span class="meta">{{ st.note }}</span>{% endif %}
-      <time>{{ st.at[11:19] }}</time></li>{% endfor %}</ol>
+  <details class="more"><summary>Review steps</summary>
+    <ol class="timeline">{% for st in it.steps %}<li><strong>{{ st.node }}</strong> <time>{{ st.at[11:19] }}</time>{% if st.note %}<span class="note">{{ st.note }}</span>{% endif %}</li>{% endfor %}</ol>
   </details>
   {% endif %}
 
-  <footer>
-    {% for c in it.comments %}<p class="comment">{{ c.body }} <small>{{ c.created_at.strftime("%b %d %H:%M") }}</small></p>{% endfor %}
+  <details class="more"{% if it.comments %} open{% endif %}><summary>{% if it.comments %}Comments ({{ it.comments | length }}){% else %}Comment{% endif %}</summary>
+    {% for c in it.comments %}<p class="comment">{{ c.body }} <time class="note">{{ c.created_at.strftime("%b %d, %H:%M") }}</time></p>{% endfor %}
     <form method="post" action="/items/{{ it.id }}/comment" hx-post="/items/{{ it.id }}/comment"
-          hx-target="#item-{{ it.id }}" hx-swap="outerHTML" role="group">
-      <input name="body" required maxlength="2000" aria-label="Comment" placeholder="Add a note">
-      <button class="outline secondary">Comment</button>
+          hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="group">
+      <label for="comment-{{ it.id }}" class="sr">Comment</label>
+      <input id="comment-{{ it.id }}" name="body" required maxlength="2000" placeholder="Add a note" autocomplete="off">
+      <button class="btn">Comment</button>
     </form>
-  </footer>
+  </details>
 </article>

@@ -201,9 +201,9 @@ def test_import_completes_when_provider_raises(pool, client, monkeypatch):
                     "WHERE kind = 'price' AND payload->>'address' = '12 Elm St'")
     assert it["ai_suggestion"] is None and it["thread_id"]  # the review thread ran, AI gave nothing
     card = client.get(f"/items/{it['id']}", headers=HX).text
-    assert "AI unsure" in card and "every 2s" not in card
+    assert "AI is unsure" in card and "every 2s" not in card
     import re
-    assert int(re.search(r"AI unsure: (\d+)", client.get("/").text).group(1)) >= 1
+    assert int(re.search(r"AI was unsure on (\d+)", client.get("/").text).group(1)) >= 1
 
 
 def test_decide_resumes_thread_and_remembers(pool, client):
@@ -245,9 +245,9 @@ def test_card_polls_only_while_thinking(pool, client):
     g.checkpointer.delete_thread(cfg["configurable"]["thread_id"])
     g.invoke({"item_id": it["id"]}, cfg, interrupt_before=["suggest"])  # a run cut off before the AI answered
     card = client.get(f"/items/{it['id']}", headers=HX).text
-    assert "AI thinking" in card and 'hx-trigger="every 2s"' in card
+    assert "AI is reviewing" in card and 'hx-trigger="every 2s"' in card
     card = client.get(f"/items/{it['id']}", headers=HX).text  # the poll restarted the stuck thread
-    assert "AI thinking" not in card and "every 2s" not in card
+    assert "AI is reviewing" not in card and "every 2s" not in card
     assert [s["node"] for s in g.get_state(cfg).values["steps"]][-1] == "unsure"
 
 

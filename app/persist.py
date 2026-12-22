@@ -333,10 +333,11 @@ def get_item(pool, item_id: int) -> dict | None:
             return None
         p = it.pop("payload")
         comments = c.execute("SELECT body, created_at FROM comments WHERE item_id = %s ORDER BY id", (item_id,)).fetchall()
+        decision = c.execute("SELECT value, actor, action FROM decisions WHERE item_id = %s", (item_id,)).fetchone()
         return {**p, **it, "address": p.get("address") or p.get("address_b") or p.get("address_a"),
                 "candidates": p.get("candidates") or [{"value": o} for o in p.get("options", [])],
                 "baseline": p.get("baseline"), "near_match": it["kind"] == "near_dup",
-                "gen": _gen(c), "comments": comments}
+                "gen": _gen(c), "comments": comments, "decision": decision}
 
 
 def house_history(pool, house_id: str) -> list[dict]:
@@ -379,6 +380,16 @@ def landing_stats(pool) -> dict:
     return {"summary": summary, "sources": summary.get("sources", {}), "houses": houses["n"],
             "quarantined": quarantined, "quality_pct": round(100 * houses["good"] / total, 1) if total else 0.0,
             "open_items": open_items, "ai_unsure": ai_unsure, "imports": imports}
+
+
+def golden_status(pool) -> list[tuple[str, str]]:
+    """(house_id, "ready" | "decide") per golden house, ready first; "ready" is landing_stats' good house."""
+    # ponytail: every house in one list; the landing page falls back to a bar past ~2,000
+    with pool.connection() as c:
+        return [(r["house_id"], r["s"]) for r in c.execute(
+            "SELECT house_id, CASE WHEN complete AND NOT EXISTS (SELECT 1 FROM review_items i WHERE "
+            "i.house_id = g.house_id AND i.status = 'open') THEN 'ready' ELSE 'decide' END AS s "
+            "FROM golden g ORDER BY s DESC, house_id")]
 
 
 def item_ids(pool, house_id: str | None = None) -> list[int]:
