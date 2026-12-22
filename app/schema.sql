@@ -1,2 +1,2 @@
 -- Idempotent schema; tables arrive in Task 6.
-SELECT 1;
+CREATE TABLE IF NOT EXISTS ai_calls (day date PRIMARY KEY, count int NOT NULL DEFAULT 0);
