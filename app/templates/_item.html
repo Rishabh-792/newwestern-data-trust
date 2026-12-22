@@ -1,0 +1,93 @@
+{# One review item card. Swapped in place by htmx after decide/comment. #}
+{% set kinds = {"price": "Conflicting prices", "physical": "Conflicting " ~ (it.field or "value"),
+                "zip": "ZIP needs a choice", "near_dup": "Possible duplicate house",
+                "date_batch": "Ambiguous date format"} %}
+{% set sug = it.ai_suggestion %}
+{% set open = it.status == "open" %}
+<article class="item kind-{{ it.kind }}" id="item-{{ it.id }}">
+  <header>
+    <strong>{{ kinds.get(it.kind, it.kind) }}</strong>
+    {% if not open %}<span class="tag tag-{{ it.status }}">{{ it.status | capitalize }}</span>{% endif %}
+  </header>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+  {% if it.kind in ("price", "physical") %}
+    {% set rejected = it.rejected or [] %}
+    <ul class="candidates">
+      {% for c in it.candidates %}
+      <li><span class="val">{{ c.value | num }}</span> <span class="src">{{ c.source }}</span>
+        {% if open %}<form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
+              hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
+          <input type="hidden" name="action" value="edit"><input type="hidden" name="value" value="{{ c.value }}">
+          <button class="outline secondary small">Use this</button></form>{% endif %}
+      </li>
+      {% endfor %}
+      {% for v in rejected %}<li class="rejected"><s>{{ v | num }}</s> <span class="src">rejected as a placeholder</span></li>{% endfor %}
+    </ul>
+    <p class="meta">Rule baseline (majority, then source precedence): <strong>{{ it.baseline | num }}</strong></p>
+  {% elif it.kind == "zip" %}
+    <p>{{ it.address }}: source sent <strong>{{ it.zip or "nothing" }}</strong>, which matches several ZIPs in this city.</p>
+  {% elif it.kind == "near_dup" %}
+    <p>{{ it.address_a }}<br>{{ it.address_b or "an existing house" }}</p>
+    <p class="meta">{{ it.reason }}</p>
+  {% elif it.kind == "date_batch" %}
+    <p>{{ it.rows | length }} dates using "{{ it.separator }}" read either way (like 04{{ it.separator }}05). Pick how this file writes dates.</p>
+  {% endif %}
+
+  {% if it.kind != "date_batch" %}
+  <p class="ai">{% if sug %}AI suggests <strong>{{ sug.value | num if sug.value is not none else sug.action }}</strong>
+    ({{ sug.confidence }} confidence): {{ sug.explanation }}{% else %}AI unsure{% endif %}</p>
+  {% endif %}
+
+  {% if open %}
+  <div class="actions">
+    {% if it.kind == "near_dup" %}
+      {% for a, label in [("approve", "Merge into one house"), ("reject", "Keep separate")] %}
+      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
+            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
+        <input type="hidden" name="action" value="{{ a }}"><button class="{{ 'secondary' if a == 'reject' }}">{{ label }}</button></form>
+      {% endfor %}
+    {% elif it.kind in ("zip", "date_batch") %}
+      {% for o in it.options %}
+      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
+            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
+        <input type="hidden" name="action" value="edit"><input type="hidden" name="value" value="{{ o }}">
+        <button>{{ {"dmy": "Day first (DD/MM)", "mdy": "Month first (MM/DD)"}.get(o, o) }}</button></form>
+      {% endfor %}
+      {% if it.kind == "zip" %}
+      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
+            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
+        <input type="hidden" name="action" value="reject"><button class="secondary">Leave ZIP empty</button></form>
+      {% endif %}
+    {% else %}
+      {% set accept = sug.value if sug and sug.value is not none else it.baseline %}
+      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
+            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
+        <input type="hidden" name="action" value="approve"><button>Approve {{ accept | num }}</button></form>
+      {% if sug %}
+      <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
+            hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="inline">
+        <input type="hidden" name="action" value="reject"><button class="secondary">Reject, keep {{ it.baseline | num }}</button></form>
+      {% endif %}
+    {% endif %}
+    {% if it.kind in ("price", "physical", "zip") %}
+    <form method="post" action="/items/{{ it.id }}/decide" hx-post="/items/{{ it.id }}/decide"
+          hx-target="#item-{{ it.id }}" hx-swap="outerHTML" class="edit" role="group">
+      <input type="hidden" name="action" value="edit">
+      <input name="value" required inputmode="{{ 'numeric' if it.kind == 'zip' else 'decimal' }}"
+             aria-label="Correct value" placeholder="Type the correct value">
+      <button class="outline">Save edit</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <footer>
+    {% for c in it.comments %}<p class="comment">{{ c.body }} <small>{{ c.created_at.strftime("%b %d %H:%M") }}</small></p>{% endfor %}
+    <form method="post" action="/items/{{ it.id }}/comment" hx-post="/items/{{ it.id }}/comment"
+          hx-target="#item-{{ it.id }}" hx-swap="outerHTML" role="group">
+      <input name="body" required maxlength="2000" aria-label="Comment" placeholder="Add a note">
+      <button class="outline secondary">Comment</button>
+    </form>
+  </footer>
+</article>

@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block main %}
+{% set sm = s.summary %}
+{% set total = s.houses + s.quarantined %}
+{% set q_pct = (100 * s.quarantined / total) | round(1) if total else 0 %}
+
+{% if error %}<p class="error" role="alert"><strong>That file was not imported.</strong> {{ error }}</p>{% endif %}
+
+<section class="hero">
+  <p class="headline"><span class="pct">{{ s.quality_pct }}%</span> of houses are ready to use</p>
+  <div class="bar" role="img" aria-label="Data quality {{ s.quality_pct }}%, quarantined {{ q_pct }}%">
+    <span class="good" style="width: {{ s.quality_pct }}%"></span>
+    <span class="quar" style="width: {{ q_pct }}%"></span>
+  </div>
+  <p class="legend"><span class="k good"></span> Data quality: valid, complete, no open decision
+    <span class="k attn"></span> needs a decision or a missing field <span class="k quar"></span> quarantined rows</p>
+  {% if sm %}
+  <p class="lede">The latest import had <strong>{{ sm.rows }}</strong> rows. They became <strong>{{ s.houses }}</strong> distinct houses
+    ({{ sm.problems.duplicate_rows.before }} duplicate rows merged, {{ s.quarantined }} quarantined).
+    <a href="/queue"><strong>{{ s.open_items }} open</strong> decisions in the review queue</a>.</p>
+  {% else %}
+  <p class="lede">No active import. Upload a file below or reset the demo. <a href="/queue">{{ s.open_items }} open decisions</a>.</p>
+  {% endif %}
+</section>
+
+{% if sm %}
+<div class="grid2">
+<section>
+  <h2>What was fixed</h2>
+  <p class="meta">Rule fixes {{ sm.fixes.rule }}, AI fixes {{ sm.fixes.ai }}. {{ sm.issues.rejected }} values rejected, {{ sm.issues.suspicious }} suspicious.</p>
+  <table class="stack">
+    <thead><tr><th>Problem</th><th>Before</th><th>After</th></tr></thead>
+    <tbody>
+    {% for name, p in sm.problems.items() %}
+      <tr><td data-label="Problem">{{ name | replace("_", " ") | capitalize }}</td>
+          <td data-label="Before">{{ p.before }}</td><td data-label="After">{{ p.after }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section>
+  <h2>Sources</h2>
+  <p class="meta">Share of each source's rows that needed a fix or had a value rejected.</p>
+  <table class="stack">
+    <thead><tr><th>Source</th><th>Rows</th><th>Needed a fix</th><th>Rejected value</th></tr></thead>
+    <tbody>
+    {% for name, src in s.sources.items() %}
+      <tr{% if name == worst %} class="worst"{% endif %}>
+        <td data-label="Source">{{ name }}{% if name == worst %} <span class="tag tag-worst">worst</span>{% endif %}</td>
+        <td data-label="Rows">{{ src.rows }}</td>
+        <td data-label="Needed a fix">{{ (100 * src.fixed_share) | round(1) }}%</td>
+        <td data-label="Rejected value">{{ (100 * src.rejected_share) | round(1) }}%</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+</div>
+{% endif %}
+
+<section>
+  <h2>Scorecard</h2>
+  <p class="meta">The golden table checked against the 30 clean houses the seed file was made from.</p>
+  {% set d = card.dedupe %}{% set ph = card.placeholders_caught %}{% set ai = card.ai_vs_precedence %}
+  <dl class="score">
+    <div><dt>Dedupe precision</dt><dd>{{ d.precision | pct }}</dd>
+      <dd class="how">How computed: of row pairs put in the same house, the share that truly are one house ({{ d.tp }} right, {{ d.fp }} wrong).</dd></div>
+    <div><dt>Dedupe recall</dt><dd>{{ d.recall | pct }}</dd>
+      <dd class="how">How computed: of row pairs that truly are one house, the share put together ({{ d.fn }} missed).</dd></div>
+    {% for f, a in card.field_accuracy.items() %}
+    <div><dt>{{ f | replace("_", " ") | capitalize }} accuracy</dt><dd>{{ a.correct }}/{{ a.total }}</dd>
+      <dd class="how">How computed: golden {{ f }} equals the clean value, per house.</dd></div>
+    {% endfor %}
+    <div><dt>Placeholders caught</dt><dd>{{ ph.caught }}/{{ ph.total }}</dd>
+      <dd class="how">How computed: known placeholder prices and sizes in the messy rows that did not reach the golden table.</dd></div>
+    <div><dt>Price, precedence only</dt><dd>{{ card.baselines.precedence_only_price }}</dd>
+      <dd class="how">How computed: a dumb baseline that takes the most trusted source's price, no voting.</dd></div>
+    <div><dt>Price, majority + review</dt><dd>{{ card.baselines.majority_review_price }}</dd>
+      <dd class="how">How computed: this cleaner, majority vote with conflicts sent to a person.</dd></div>
+    <div><dt>AI vs precedence</dt><dd>{% if ai.n %}{{ ai.ai_right }}/{{ ai.n }} vs {{ ai.baseline_right }}/{{ ai.n }}{% else %}n/a{% endif %}</dd>
+      <dd class="how">How computed: on decided items with an AI suggestion, how often the AI value and the rule baseline matched the clean value ({{ ai.n }} so far).</dd></div>
+  </dl>
+</section>
+
+<section>
+  <h2>Imports</h2>
+  <table class="stack">
+    <thead><tr><th>File</th><th>When</th><th>Rows</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for b in s.imports %}
+      <tr><td data-label="File">{{ b.filename }}</td><td data-label="When">{{ b.created_at.strftime("%b %d %H:%M") }}</td>
+        <td data-label="Rows">{{ b.summary.rows }}</td><td data-label="Status">{{ "active" if b.active else "rolled back" }}</td>
+        <td>{% if b.active %}<form method="post" action="/batches/{{ b.id }}/rollback" class="inline">
+          <button class="outline secondary small">Roll back</button></form>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="grid2">
+  <form method="post" action="/import" enctype="multipart/form-data">
+    <h2>Upload a file</h2>
+    <label>CSV with address, city, state, list_price and source columns, up to 5 MB
+      <input type="file" name="file" accept=".csv,text/csv" required></label>
+    <button>Import</button>
+  </form>
+  <form method="post" action="/reset">
+    <h2>Start over</h2>
+    <p class="meta">Deletes every import and decision, then imports the seed file again.</p>
+    <button class="secondary">Reset demo</button>
+  </form>
+</section>
+{% endblock %}

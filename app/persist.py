@@ -321,3 +321,29 @@ def landing_stats(pool) -> dict:
     return {"summary": summary, "sources": summary.get("sources", {}), "houses": houses["n"],
             "quarantined": quarantined, "quality_pct": round(100 * houses["good"] / total, 1) if total else 0.0,
             "open_items": open_items, "imports": imports}
+
+
+def item_ids(pool, house_id: str | None = None) -> list[int]:
+    """Open items (the queue), or every item of one house (its history page)."""
+    with pool.connection() as c:
+        q = ("SELECT id FROM review_items WHERE status = 'open' ORDER BY house_id NULLS FIRST, id" if house_id is None
+             else "SELECT id FROM review_items WHERE house_id = %(h)s ORDER BY id")
+        return [r["id"] for r in c.execute(q, {"h": house_id})]
+
+
+def golden_row(pool, house_id: str) -> dict | None:
+    with pool.connection() as c:
+        return c.execute("SELECT * FROM golden WHERE house_id = %s", (house_id,)).fetchone()
+
+
+def scorecard_inputs(pool) -> dict:
+    """What scorecard.score_against_truth needs, read from the persisted state (house links stand in for row_house)."""
+    with pool.connection() as c:
+        golden = {g["house_id"]: g["values"] for g in c.execute("SELECT house_id, values FROM golden")}
+        rows = [r["data"] for r in c.execute("SELECT r.data FROM raw_rows r JOIN batches b ON b.id = r.batch_id "
+                                             "WHERE b.active ORDER BY b.id, r.idx")]
+        links = {r["key"]: r["house_id"] for r in c.execute("SELECT key, house_id FROM house_addresses")}
+        decided = c.execute("SELECT d.house_id, d.field, i.ai_suggestion -> 'value' AS ai_value, "
+                            "i.payload -> 'baseline' AS baseline FROM decisions d JOIN review_items i ON i.id = d.item_id "
+                            "WHERE i.kind IN ('price', 'physical') AND i.ai_suggestion IS NOT NULL").fetchall()
+    return {"golden": golden, "messy_rows": rows, "links": links, "decided": decided}
