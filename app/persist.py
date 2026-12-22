@@ -1,0 +1,323 @@
+"""Batches, recompute golden, decide, audit, rollback (spec 6.3). golden = f(active raw rows, decisions, house links)."""
+import csv
+import hashlib
+import io
+import json
+import math
+import re
+from collections import defaultdict
+from dataclasses import asdict
+from datetime import date
+from pathlib import Path
+
+from psycopg.types.json import Jsonb
+
+from app.ai import CityFix
+from app.normalize import learn_date_order, parse_date
+from app.pipeline import date_batch_seeds, run
+from app.reader import read_csv
+from app.resolve import Decision, fingerprint
+
+SEED_FILE = Path(__file__).resolve().parent.parent / "data" / "messy-properties.csv"
+APP_TABLES = "batches, raw_rows, houses, house_addresses, golden, review_items, decisions, comments, audit_events"
+# ponytail: one global writer lock; per-house locks if concurrent imports ever matter
+LOCK = "SELECT pg_advisory_xact_lock(4242)"
+ROW_KEYS = ("row", "rows", "row_a", "row_b")  # global row positions shift between recomputes: not identity
+
+
+def _j(v):
+    return json.loads(json.dumps(v, default=str))
+
+
+def _sha(s: str) -> str:
+    return hashlib.sha1(s.encode()).hexdigest()
+
+
+def _candidates(p: dict) -> list:
+    return [(c["value"], c["source"], c["record_id"]) for c in p.get("candidates", [])]
+
+
+def _seed_key(house_id, kind, field, p: dict) -> str:
+    rest = fingerprint(_candidates(p)) if kind in ("price", "physical") else \
+        _sha(json.dumps({k: v for k, v in p.items() if k not in ROW_KEYS}, sort_keys=True, default=str))
+    return f"{house_id}|{kind}|{field}|{rest}"
+
+
+def _city_fn(fixes: dict, live=None):
+    """Replays stored AI city fixes; asks `live` only for strings never answered (one batched call per import)."""
+    def ai_city(strings, known):
+        miss = [s for s in strings if s not in fixes]
+        if miss and live:
+            fixes.update({s: asdict(fx) for s, fx in live(miss, known).items()})
+        return {s: CityFix(**fixes[s]) for s in strings if s in fixes}
+    return ai_city
+
+
+def _gen(c) -> int:
+    return c.execute("SELECT coalesce((SELECT gen FROM workspace), 0) AS g").fetchone()["g"]
+
+
+# ---- writers: every one takes LOCK first, then works in one transaction ----
+
+def import_file(pool, filename: str, data: bytes, today: date, ai_city=None) -> int:
+    rows = read_csv(data)  # ImportProblem before anything is written
+    with pool.connection() as c, c.transaction():
+        c.execute(LOCK)
+        return _import(c, filename, rows, today, ai_city)
+
+
+def _import(c, filename, rows, today, ai_city):
+    hashes = [_sha(json.dumps(r, sort_keys=True)) for r in rows]
+    hash_set = _sha("\n".join(sorted(hashes)))
+    old = c.execute("SELECT id, active FROM batches WHERE row_hash_set = %s", (hash_set,)).fetchone()
+    if old:  # identical file: same batch; re-importing a rolled-back file brings it back
+        if not old["active"]:
+            c.execute("UPDATE batches SET active = true WHERE id = %s", (old["id"],))
+            _recompute(c, today, {"batch_id": old["id"], "reason": f"re-import of {filename}"})
+        return old["id"]
+    fixes = {}
+    for b in c.execute("SELECT ai_fixes FROM batches WHERE active ORDER BY id"):
+        fixes.update(b["ai_fixes"])
+    known = {r["key"]: r["house_id"] for r in c.execute("SELECT key, house_id FROM house_addresses")}
+    summary = run(rows, known, {}, today, ai_city=_city_fn(fixes, ai_city)).summary  # this import alone
+    order = learn_date_order([(r.get("listed_date") or "").strip() for r in rows])
+    bid = c.execute("INSERT INTO batches (filename, row_hash_set, summary, date_order, ai_fixes) "
+                    "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                    (filename, hash_set, Jsonb(_j(summary)), Jsonb(order), Jsonb(fixes))).fetchone()["id"]
+    c.cursor().executemany("INSERT INTO raw_rows (batch_id, idx, row_hash, data) VALUES (%s, %s, %s, %s)",
+                           [(bid, i, h, Jsonb(r)) for i, (h, r) in enumerate(zip(hashes, rows))])
+    _recompute(c, today, {"batch_id": bid})
+    return bid
+
+
+def recompute(pool, today: date) -> None:
+    with pool.connection() as c, c.transaction():
+        c.execute(LOCK)
+        _recompute(c, today)
+
+
+def _recompute(c, today, cause=None):
+    batches = c.execute("SELECT id, date_order, ai_fixes FROM batches WHERE active ORDER BY id").fetchall()
+    decided = c.execute("SELECT d.*, i.kind, i.payload FROM decisions d JOIN review_items i ON i.id = d.item_id "
+                        "ORDER BY d.id").fetchall()
+    decisions, human_item = defaultdict(list), {}
+    for d in decided:
+        if d["kind"] in ("price", "physical"):
+            decisions[(d["house_id"], d["field"])].append(
+                Decision(d["house_id"], d["field"], d["value"], d["fingerprint"], d["actor"]))
+            human_item[(d["house_id"], d["field"])] = d["item_id"]
+    zips = {d["payload"]["raw_row"]: d["value"] for d in decided if d["kind"] == "zip" and d["value"]}
+
+    rows, raw_ids, fixes, seeds = [], [], {}, []
+    for b in batches:
+        fixes.update(b["ai_fixes"])
+        raws = c.execute("SELECT id, data FROM raw_rows WHERE batch_id = %s ORDER BY idx", (b["id"],)).fetchall()
+        for s in date_batch_seeds([(r["data"].get("listed_date") or "").strip() for r in raws], b["date_order"]):
+            s.payload |= {"batch_id": b["id"], "options": ["dmy", "mdy"]}
+            seeds.append(s)
+        for r in raws:
+            d = {**r["data"], "_batch": b["id"]}
+            if r["id"] in zips:
+                d["zip"] = zips[r["id"]]
+            # dates are learned per import (spec 6.1): hand run() ISO so it never mixes batches' orders
+            v, _ = parse_date(d.get("listed_date") or "", b["date_order"])
+            if v:
+                d["listed_date"] = v.isoformat()
+            rows.append(d)
+            raw_ids.append(r["id"])
+    known = {r["key"]: r["house_id"] for r in c.execute("SELECT key, house_id FROM house_addresses")}
+    res = run(rows, known, dict(decisions), today, ai_city=_city_fn(fixes))
+    latest = batches[-1]["id"] if batches else None
+
+    cur = c.cursor()
+    cur.executemany("INSERT INTO houses (id) VALUES (%s) ON CONFLICT DO NOTHING", [(h.house_id,) for h in res.houses])
+    cur.executemany("INSERT INTO house_addresses (key, house_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    sorted({(res.row_key[i], h) for i, h in res.row_house.items()}))
+
+    # golden diff -> audit
+    why = {(res.row_house[i.row], i.field): i.reason for i in res.issues if i.kind == "fixed" and i.row in res.row_house}
+    old = {g["house_id"]: g for g in c.execute("SELECT * FROM golden")}
+    new = {h.house_id: h for h in res.houses}
+    audit, upsert = [], []
+    for hid in sorted(old.keys() | new.keys()):
+        h, o = new.get(hid), old.get(hid)
+        nv = _j(h.values) if h else {}
+        ov = o["values"] if o else {}
+        for f in sorted(ov.keys() | nv.keys()):
+            if ov.get(f) == nv.get(f):
+                continue
+            method = h.methods.get(f) if h else None
+            reason = why.get((hid, f)) or method or "house removed"
+            ev = {"actor": "human" if method == "human" else "ai" if reason.startswith("ai:") else "rule",
+                  "reason": reason, "batch_id": latest,
+                  "item_id": human_item.get((hid, f)) if method == "human" else None} | (cause or {})
+            audit.append((hid, f, ev["actor"], Jsonb(ov.get(f)), Jsonb(nv.get(f)), ev["reason"], ev["batch_id"],
+                          ev["item_id"]))
+        if h:
+            row = (nv, _j(h.methods), _j(h.sources), h.complete, h.ai_corrected)
+            if not o or row != (o["values"], o["methods"], o["sources"], o["complete"], o["ai_corrected"]):
+                upsert.append((hid, *map(Jsonb, row[:3]), *row[3:]))
+    cur.executemany("INSERT INTO golden (house_id, values, methods, sources, complete, ai_corrected) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (house_id) DO UPDATE SET values = EXCLUDED.values, "
+                    "methods = EXCLUDED.methods, sources = EXCLUDED.sources, complete = EXCLUDED.complete, "
+                    "ai_corrected = EXCLUDED.ai_corrected, updated_at = now()", upsert)
+    c.execute("DELETE FROM golden WHERE house_id = ANY(%s)", (sorted(old.keys() - new.keys()),))
+    cur.executemany("INSERT INTO audit_events (house_id, field, actor, value_from, value_to, reason, batch_id, item_id) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)", audit)
+
+    # review items: identity = (house, kind, field, fingerprint-or-payload); decided seeds never re-open
+    items = {i["seed"]: i for i in c.execute("SELECT id, seed, status, kind, payload FROM review_items ORDER BY id")}
+    live = set()
+    for s in res.review_items + seeds:
+        p = dict(s.payload)
+        if s.kind == "zip":
+            p["raw_row"] = raw_ids[p["row"]]
+        if s.kind == "near_dup":  # the row that moves on "merge", and the house it joins
+            p["move_key"] = res.row_key[p["row_b"] if p["row_b"] is not None else p["row_a"]]
+            p["into"] = p["house_a"] if p["row_b"] is not None else p["house_b"]
+        field = {"price": "list_price", "physical": p.get("field"), "zip": "zip"}.get(s.kind)
+        key = _seed_key(s.house_id, s.kind, field, p)
+        live.add(key)
+        it = items.get(key)
+        if it is None:
+            c.execute("INSERT INTO review_items (house_id, kind, field, payload, seed, batch_id) "
+                      "VALUES (%s, %s, %s, %s, %s, %s)",
+                      (s.house_id, s.kind, field, Jsonb(_j(p)), key, p.get("batch_id", latest)))
+        elif it["status"] == "superseded":
+            c.execute("UPDATE review_items SET status = 'open', payload = %s WHERE id = %s", (Jsonb(_j(p)), it["id"]))
+    # near_dup seeds vanish once both rows' keys are stored house links: they close only by decision or a lost house
+    gone = [i["id"] for i in items.values() if i["status"] == "open" and i["seed"] not in live and (
+        i["kind"] != "near_dup" or not {i["payload"]["house_a"], i["payload"]["house_b"]} <= new.keys())]
+    c.execute("UPDATE review_items SET status = 'superseded' WHERE id = ANY(%s)", (gone,))
+
+
+def decide(pool, item_id: int, action: str, value=None, actor: str = "human", today: date | None = None) -> bool:
+    """The single writer of decisions. False when the item is not open (double POST, superseded, unknown)."""
+    if action not in ("approve", "reject", "edit"):
+        raise ValueError(f"unknown action {action!r}")
+    with pool.connection() as c, c.transaction():
+        c.execute(LOCK)
+        it = c.execute("SELECT * FROM review_items WHERE id = %s FOR UPDATE", (item_id,)).fetchone()
+        if not it or it["status"] != "open":
+            return False
+        p, kind, sug = it["payload"], it["kind"], it["ai_suggestion"]
+        if kind == "near_dup":
+            if action == "edit":
+                raise ValueError("near-duplicates are merged (approve) or kept separate (reject)")
+            v = "merge" if action == "approve" else "keep_separate"
+        else:
+            v = {"approve": sug["value"] if sug and sug.get("value") is not None else p.get("baseline"),
+                 "reject": p.get("baseline"), "edit": value}[action]
+            v = _check(kind, v)
+        c.execute("INSERT INTO decisions (item_id, house_id, field, value, fingerprint, actor, action) "
+                  "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (item_id) DO NOTHING",
+                  (item_id, it["house_id"], it["field"], Jsonb(v),
+                   fingerprint(_candidates(p)) if kind in ("price", "physical") else None, actor, action))
+        c.execute("UPDATE review_items SET status = 'decided' WHERE id = %s", (item_id,))
+        if v == "merge":  # house link: the near row's address now belongs to the other house
+            c.execute("INSERT INTO house_addresses (key, house_id) VALUES (%s, %s) "
+                      "ON CONFLICT (key) DO UPDATE SET house_id = EXCLUDED.house_id", (p["move_key"], p["into"]))
+        if kind == "date_batch" and v:
+            c.execute("UPDATE batches SET date_order = date_order || jsonb_build_object(%s::text, %s::text) "
+                      "WHERE id = %s", (p["separator"], v, it["batch_id"]))
+        _recompute(c, today or date.today(), {"actor": actor, "item_id": item_id, "reason": f"{actor}: {action}"})
+    return True
+
+
+def _check(kind, v):
+    """Trust boundary: edit values arrive from a form."""
+    if v is None:
+        return None
+    if kind == "zip":
+        if not re.fullmatch(r"\d{5}", str(v).strip()):
+            raise ValueError("zip must be 5 digits")
+        return str(v).strip()
+    if kind == "date_batch":
+        if v not in ("dmy", "mdy"):
+            raise ValueError("date order must be dmy or mdy")
+        return v
+    f = float(str(v).replace(",", "").replace("$", "").strip())
+    if not math.isfinite(f) or f < 0:
+        raise ValueError("value must be a non-negative number")
+    return f
+
+
+def add_comment(pool, item_id: int, body: str) -> None:
+    if body and body.strip():
+        with pool.connection() as c:
+            c.execute("INSERT INTO comments (item_id, body) VALUES (%s, %s)", (item_id, body.strip()))
+
+
+def save_suggestion(pool, item_id: int, suggestion: dict | None, thread_id: str) -> None:
+    with pool.connection() as c:
+        c.execute("UPDATE review_items SET ai_suggestion = %s, thread_id = %s WHERE id = %s",
+                  (Jsonb(suggestion) if suggestion is not None else None, thread_id, item_id))
+
+
+def rollback(pool, batch_id: int, today: date | None = None) -> None:
+    with pool.connection() as c, c.transaction():
+        c.execute(LOCK)
+        if c.execute("UPDATE batches SET active = false WHERE id = %s AND active RETURNING id", (batch_id,)).fetchone():
+            _recompute(c, today or date.today(), {"batch_id": batch_id, "reason": f"rollback of import {batch_id}"})
+
+
+def reset_demo(pool, today: date | None = None, ai_city=None) -> None:
+    rows = read_csv(SEED_FILE.read_bytes())
+    with pool.connection() as c, c.transaction():
+        c.execute(LOCK)
+        c.execute(f"TRUNCATE {APP_TABLES} RESTART IDENTITY CASCADE")
+        c.execute("INSERT INTO workspace (id, gen) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET gen = workspace.gen + 1")
+        _import(c, SEED_FILE.name, rows, today or date.today(), ai_city)
+
+
+# ---- readers ----
+
+def get_item(pool, item_id: int) -> dict | None:
+    with pool.connection() as c:
+        it = c.execute("SELECT * FROM review_items WHERE id = %s", (item_id,)).fetchone()
+        if not it:
+            return None
+        p = it.pop("payload")
+        comments = c.execute("SELECT body, created_at FROM comments WHERE item_id = %s ORDER BY id", (item_id,)).fetchall()
+        return {**p, **it, "address": p.get("address") or p.get("address_b") or p.get("address_a"),
+                "candidates": p.get("candidates") or [{"value": o} for o in p.get("options", [])],
+                "baseline": p.get("baseline"), "near_match": it["kind"] == "near_dup",
+                "gen": _gen(c), "comments": comments}
+
+
+def house_history(pool, house_id: str) -> list[dict]:
+    with pool.connection() as c:
+        return c.execute("SELECT * FROM audit_events WHERE house_id = %s ORDER BY id", (house_id,)).fetchall()
+
+
+def export_csv(pool) -> str:
+    with pool.connection() as c:
+        golden = c.execute("SELECT * FROM golden ORDER BY house_id").fetchall()
+    fields = sorted({f for g in golden for f in g["values"]})
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["house_id", *fields, "complete", "ai_corrected", "history"])
+    for g in golden:
+        w.writerow([g["house_id"], *(_cell(g["values"].get(f)) for f in fields), g["complete"], g["ai_corrected"],
+                    f"/houses/{g['house_id']}"])
+    return out.getvalue()
+
+
+def _cell(v):
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v  # CSV formula injection
+
+
+def landing_stats(pool) -> dict:
+    with pool.connection() as c:
+        imports = c.execute("SELECT id, filename, active, created_at, summary FROM batches ORDER BY id DESC").fetchall()
+        houses = c.execute("SELECT count(*) AS n, count(*) FILTER (WHERE complete AND NOT EXISTS ("
+                           "SELECT 1 FROM review_items i WHERE i.house_id = g.house_id AND i.status = 'open')) AS good "
+                           "FROM golden g").fetchone()
+        open_items = c.execute("SELECT count(*) AS n FROM review_items WHERE status = 'open'").fetchone()["n"]
+    active = [b for b in imports if b["active"]]
+    quarantined = sum(b["summary"]["quarantined"] for b in active)
+    total = houses["n"] + quarantined
+    summary = active[0]["summary"] if active else {}
+    return {"summary": summary, "sources": summary.get("sources", {}), "houses": houses["n"],
+            "quarantined": quarantined, "quality_pct": round(100 * houses["good"] / total, 1) if total else 0.0,
+            "open_items": open_items, "imports": imports}

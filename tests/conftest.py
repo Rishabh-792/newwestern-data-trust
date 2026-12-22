@@ -17,6 +17,7 @@ def db_url():
 @pytest.fixture
 def pool(db_url, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.delenv("DATABASE_URL_UNPOOLED", raising=False)  # never reach Neon from tests
     from app.db import get_pool, init_db
 
     p = get_pool()
@@ -33,6 +34,7 @@ def pool(db_url, monkeypatch):
 @pytest.fixture
 def client(db_url, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.delenv("DATABASE_URL_UNPOOLED", raising=False)  # never reach Neon from tests
     from app.main import app
 
     with TestClient(app) as c:

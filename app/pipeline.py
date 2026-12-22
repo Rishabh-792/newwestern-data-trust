@@ -2,13 +2,13 @@
 import re
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 from uuid import uuid4
 
 from app.ai import CityFix
-from app.dedupe import NormRow, assign_houses, levenshtein
+from app.dedupe import NormRow, assign_houses, house_key, levenshtein
 from app.normalize import (_NUMERIC, address_key, canonical_city, canonical_source, clean_text,
                            learn_date_order, parse_date, parse_number)
 from app.resolve import CONFLICT_FIELDS, REQUIRED, Decision, HouseResult, resolve_house
@@ -39,6 +39,7 @@ class Result:
     quarantined: list[int]
     date_order: dict
     summary: dict
+    row_key: dict[int, str] = field(default_factory=dict)  # row idx -> house_key (persisted as a house link)
 
 
 def _norm_row(idx: int, raw: dict, order: dict, today: date) -> NormRow | None:
@@ -49,7 +50,8 @@ def _norm_row(idx: int, raw: dict, order: dict, today: date) -> NormRow | None:
         return None
     r = NormRow(idx, g("record_id") or f"row{idx}", g("id") or "", canonical_source(g("source") or ""), key,
                 (g("state") or "").upper(), None,
-                {"address": addr, "property_type": g("property_type"), "status": g("status")})
+                {"address": addr, "property_type": g("property_type"), "status": g("status")},
+                batch=int(raw.get("_batch") or 0))  # persist passes the batch id so newer imports win
     issue = lambda f, kind, a, b, why: r.issues.append(FieldIssue(f, kind, a, b, why, idx))
     city_raw = raw.get("city") or ""
     city, how = canonical_city(city_raw, KNOWN_CITIES)
@@ -168,18 +170,24 @@ def run(rows: list[dict], known: dict[str, str], decisions: dict[tuple[str, str]
             "row_a": n.row_a, "row_b": n.row_b, "house_a": row_house[n.row_a],
             "house_b": n.house_b or row_house[n.row_b], "address_a": by_idx[n.row_a].fields["address"],
             "address_b": by_idx[n.row_b].fields["address"] if n.row_b is not None else None, "reason": n.reason}))
-    # learn_date_order gives None both for "no unambiguous rows" and "contradicts itself": tell them apart
-    unambiguous = {m[2] for s in raw_dates if (m := _NUMERIC.match(s)) and parse_date(s, {})[1] == "ok"}
-    for sep in sorted(unambiguous):
-        if order[sep] is None:
-            amb = [i for i, s in enumerate(raw_dates) if (m := _NUMERIC.match(s)) and m[2] == sep
-                   and parse_date(s, {})[1] == "ambiguous"]
-            if amb:  # only when there are rows to decide
-                seeds.append(ReviewSeed(None, "date_batch", {"separator": sep, "rows": amb}))
+    seeds += date_batch_seeds(raw_dates, order)
 
     issues = [i for r in norm for i in r.issues]
     return Result(houses, row_house, issues, seeds, quarantined, order,
-                  _summary(rows, norm, by_house, houses, issues, seeds, bad_zip_rows))
+                  _summary(rows, norm, by_house, houses, issues, seeds, bad_zip_rows),
+                  {r.idx: house_key(r.state, r.city, r.key) for r in norm})
+
+
+def date_batch_seeds(raw_dates: list[str], order: dict) -> list[ReviewSeed]:
+    # learn_date_order gives None both for "no unambiguous rows" and "contradicts itself": tell them apart
+    unambiguous = {m[2] for s in raw_dates if (m := _NUMERIC.match(s)) and parse_date(s, {})[1] == "ok"}
+    seeds = []
+    for sep in sorted(unambiguous):
+        amb = [i for i, s in enumerate(raw_dates) if (m := _NUMERIC.match(s)) and m[2] == sep
+               and parse_date(s, {})[1] == "ambiguous"]
+        if order.get(sep) is None and amb:  # only when there are rows to decide
+            seeds.append(ReviewSeed(None, "date_batch", {"separator": sep, "rows": amb}))
+    return seeds
 
 
 def _summary(rows, norm, by_house, houses, issues, seeds, bad_zip_rows) -> dict:

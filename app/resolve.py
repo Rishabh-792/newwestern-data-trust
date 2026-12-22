@@ -67,17 +67,19 @@ def resolve_house(rows, decisions, house_id: str = "") -> HouseResult:
         top = sorted(votes.values(), key=len, reverse=True)
         win = next((v for v, s in votes.items() if len(s) * 2 > total and (len(top) < 2 or len(top[1]) < len(s))), None)
         best = lambda v: min((c for c in use if c[0] == v), key=rank)
-        if win is not None:
+        pub = [c[:3] for c in use]
+        # a human decision replays while the reviewer's candidate set is unchanged, even if a new copy forms a majority
+        # (persist passes a list per field: every past decision, so a rollback can bring an older one back)
+        ds = decisions.get(f) if f in CONFLICT_FIELDS else None
+        d = next((x for x in (ds if isinstance(ds, list) else [ds]) if x and x.fingerprint == fingerprint(pub)), None)
+        if d:
+            res.values[f], res.methods[f] = d.value, "human"
+        elif win is not None:
             res.values[f], res.sources[f] = win, best(win)[1]
             res.methods[f] = "sibling" if len(cands) == 1 and len(rows) > 1 else "majority"
         elif f in CONFLICT_FIELDS:
-            pub = [c[:3] for c in use]
-            d = decisions.get(f)
-            if d and d.fingerprint == fingerprint(pub):
-                res.values[f], res.methods[f] = d.value, "human"
-            else:
-                res.values[f], res.methods[f] = None, "conflict"
-                res.conflicts.append(Conflict(f, pub, min(use, key=rank)[0]))
+            res.values[f], res.methods[f] = None, "conflict"
+            res.conflicts.append(Conflict(f, pub, min(use, key=rank)[0]))
         elif FIELD_GROUP.get(f) == "estimates":
             res.values[f], res.methods[f] = statistics.median(c[0] for c in use), "median"
         else:
