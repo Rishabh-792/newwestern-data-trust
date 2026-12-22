@@ -4,7 +4,7 @@ from datetime import date
 from itertools import groupby
 from pathlib import Path
 
-from fastapi import FastAPI, Form, Request, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -16,6 +16,8 @@ from app.scorecard import row_key, score_against_truth
 
 HERE = Path(__file__).parent
 MAX_UPLOAD = 5 * 1024 * 1024
+BODY_CAP = MAX_UPLOAD + 64 * 1024  # multipart boundaries and headers ride on top of the file
+TOO_BIG = "File is larger than 5 MB. Split it and upload the parts."
 with open(HERE.parent / "data" / "properties.csv", encoding="utf-8-sig") as f:
     TRUTH = list(csv.DictReader(f))
 
@@ -30,7 +32,33 @@ async def lifespan(app: FastAPI):
     app.state.pool.close()
 
 
+class UploadLimit:
+    """Caps POST /import bodies before Starlette spools them: Content-Length first, then counted bytes."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != "/import":
+            return await self.app(scope, receive, send)
+        size = dict(scope["headers"]).get(b"content-length", b"0")
+        if not size.isdigit() or int(size) > BODY_CAP:
+            return await HTMLResponse(f'<p>{TOO_BIG} <a href="/">Back</a></p>', 413)(scope, receive, send)
+        seen = 0
+
+        async def counted():  # missing or false Content-Length: stop reading once past the cap
+            nonlocal seen
+            msg = await receive()
+            seen += len(msg.get("body", b""))
+            if seen > BODY_CAP:
+                raise HTTPException(413, TOO_BIG)  # FastAPI passes HTTPException through body parsing
+            return msg
+
+        await self.app(scope, counted, send)
+
+
 app = FastAPI(lifespan=lifespan)
+app.add_middleware(UploadLimit)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")  # autoescape on
 
@@ -62,8 +90,11 @@ def health():
     return {"ok": True, "db": True}
 
 
-def scorecard() -> dict:
+def scorecard() -> dict | None:
+    """Scored against data/properties.csv, so only meaningful while the seed import is active."""
     s = persist.scorecard_inputs(pool())
+    if not s["seed_active"]:
+        return None
     links = s["links"]
     row_house = {i: links.get(row_key(r), f"row{i}") for i, r in enumerate(s["messy_rows"])}
     return score_against_truth(s["golden"], TRUTH, links.get, messy_rows=s["messy_rows"],
@@ -87,7 +118,7 @@ def index(request: Request):
 def upload(request: Request, file: UploadFile):
     data = file.file.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD:
-        return landing(request, "File is larger than 5 MB. Split it and upload the parts.", 400)
+        return landing(request, TOO_BIG, 400)
     try:
         persist.import_file(pool(), file.filename or "upload.csv", data, date.today())
     except ImportProblem as e:

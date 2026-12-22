@@ -7,6 +7,7 @@ import math
 import re
 from collections import defaultdict
 from dataclasses import asdict
+from functools import cache
 from datetime import date
 from pathlib import Path
 
@@ -66,9 +67,18 @@ def import_file(pool, filename: str, data: bytes, today: date, ai_city=None) -> 
         return _import(c, filename, rows, today, ai_city)
 
 
-def _import(c, filename, rows, today, ai_city):
+def _hashes(rows):
     hashes = [_sha(json.dumps(r, sort_keys=True)) for r in rows]
-    hash_set = _sha("\n".join(sorted(hashes)))
+    return hashes, _sha("\n".join(sorted(hashes)))
+
+
+@cache
+def _seed_hash_set() -> str:
+    return _hashes(read_csv(SEED_FILE.read_bytes()))[1]
+
+
+def _import(c, filename, rows, today, ai_city):
+    hashes, hash_set = _hashes(rows)
     old = c.execute("SELECT id, active FROM batches WHERE row_hash_set = %s", (hash_set,)).fetchone()
     if old:  # identical file: same batch; re-importing a rolled-back file brings it back
         if not old["active"]:
@@ -363,7 +373,9 @@ def scorecard_inputs(pool) -> dict:
         rows = [r["data"] for r in c.execute("SELECT r.data FROM raw_rows r JOIN batches b ON b.id = r.batch_id "
                                              "WHERE b.active ORDER BY b.id, r.idx")]
         links = {r["key"]: r["house_id"] for r in c.execute("SELECT key, house_id FROM house_addresses")}
+        seed = c.execute("SELECT EXISTS (SELECT 1 FROM batches WHERE active AND row_hash_set = %s) AS x",
+                         (_seed_hash_set(),)).fetchone()["x"]  # the seed's rows, whatever the file was called
         decided = c.execute("SELECT d.house_id, d.field, i.ai_suggestion -> 'value' AS ai_value, "
                             "i.payload -> 'baseline' AS baseline FROM decisions d JOIN review_items i ON i.id = d.item_id "
                             "WHERE i.kind IN ('price', 'physical') AND i.ai_suggestion IS NOT NULL").fetchall()
-    return {"golden": golden, "messy_rows": rows, "links": links, "decided": decided}
+    return {"golden": golden, "messy_rows": rows, "links": links, "decided": decided, "seed_active": seed}

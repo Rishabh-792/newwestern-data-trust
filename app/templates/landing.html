@@ -60,6 +60,7 @@
 
 <section>
   <h2>Scorecard</h2>
+  {% if card %}
   <p class="meta">The golden table checked against the 30 clean houses the seed file was made from.</p>
   {% set d = card.dedupe %}{% set ph = card.placeholders_caught %}{% set ai = card.ai_vs_precedence %}
   <dl class="score">
@@ -80,6 +81,9 @@
     <div><dt>AI vs precedence</dt><dd>{% if ai.n %}{{ ai.ai_right }}/{{ ai.n }} vs {{ ai.baseline_right }}/{{ ai.n }}{% else %}n/a{% endif %}</dd>
       <dd class="how">How computed: on decided items with an AI suggestion, how often the AI value and the rule baseline matched the clean value ({{ ai.n }} so far).</dd></div>
   </dl>
+  {% else %}
+  <p>Scorecard covers the seed file — reset the demo to see it.</p>
+  {% endif %}
 </section>
 
 <section>

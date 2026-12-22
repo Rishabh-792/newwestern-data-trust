@@ -106,3 +106,34 @@ def test_landing_shows_scorecard(pool, client):
     assert "Scorecard" in page and "Dedupe precision" in page
     assert "29/30" in page  # precedence-only price baseline on the seed
     assert "How computed" in page or "how computed" in page.lower()
+
+
+def test_oversize_body_rejected_before_parsing(pool, client):
+    from app.main import BODY_CAP
+
+    before = _count(pool, "batches")
+    big = b"a" * (BODY_CAP + 1)
+    r = client.post("/import", content=big, headers={"content-type": "multipart/form-data; boundary=x"})
+    assert r.status_code == 413  # the handler would have answered 400
+
+    def chunks():  # no Content-Length: the middleware has to count what arrives
+        for _ in range(BODY_CAP // 65536 + 2):
+            yield b"a" * 65536
+    r = client.post("/import", content=chunks(), headers={"content-type": "multipart/form-data; boundary=x"})
+    assert r.status_code == 413 and _count(pool, "batches") == before
+
+
+SEED_LINE = "Scorecard covers the seed file"
+
+
+def test_scorecard_only_while_seed_active(pool, client):
+    assert SEED_LINE not in client.get("/").text  # seed active: full panel (other tests check the numbers)
+    bid = _one(pool, "SELECT id FROM batches ORDER BY id")["id"]
+    client.post(f"/batches/{bid}/rollback")
+    page = client.get("/").text
+    assert SEED_LINE in page and "Dedupe precision" not in page
+    from pathlib import Path
+    other = b"".join((Path(__file__).parent.parent / "data" / "properties.csv").read_bytes().splitlines(True)[:4])
+    assert client.post("/import", files={"file": ("messy-properties.csv", other, "text/csv")}).status_code == 200
+    page = client.get("/").text  # a non-seed file only, even under the seed's name
+    assert SEED_LINE in page and "Dedupe precision" not in page
