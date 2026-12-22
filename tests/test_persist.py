@@ -92,6 +92,18 @@ def test_human_decision_survives_higher_precedence_reimport(pool):
     assert golden(pool)[item["house_id"]]["values"]["list_price"] == 322000
 
 
+
+def test_new_majority_does_not_override_human_value(pool):
+    seed(pool)
+    [item] = price_items(pool)
+    persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
+    rows = [f"R910{i},P030,4347 Ash Ave,Indianapolis,IN,46291,330000,{src}"
+            for i, src in enumerate(["Partner Feed", "agent spreadsheet", "manual entry"])]
+    persist.import_file(pool, "maj.csv", (HDR + "\n".join(rows) + "\n").encode(), TODAY)  # 3 of 5 sources
+    assert golden(pool)[item["house_id"]]["values"]["list_price"] == 322000
+    [new] = price_items(pool)
+    assert new["house_id"] == item["house_id"] and new["payload"]["baseline"] == 322000
+
 def test_approve_takes_ai_suggestion_only_if_it_is_a_candidate(pool):
     seed(pool)
     [item] = price_items(pool)

@@ -75,12 +75,13 @@ def resolve_house(rows, decisions, house_id: str = "") -> HouseResult:
         d = next((x for x in ds if x.fingerprint == fingerprint(pub)), None)
         if d:
             res.values[f], res.methods[f] = d.value, "human"
+        elif ds:  # never auto-change a human value, even for a new majority: hold it and ask again
+            res.values[f], res.methods[f] = ds[-1].value, "human"
+            if {float(v) for v in votes} != {float(ds[-1].value)}:
+                res.conflicts.append(Conflict(f, pub, ds[-1].value))
         elif win is not None:
             res.values[f], res.sources[f] = win, best(win)[1]
             res.methods[f] = "sibling" if len(cands) == 1 and len(rows) > 1 else "majority"
-        elif f in CONFLICT_FIELDS and ds:  # new conflicting value: the latest human value holds and is the baseline
-            res.values[f], res.methods[f] = ds[-1].value, "human"
-            res.conflicts.append(Conflict(f, pub, ds[-1].value))
         elif f in CONFLICT_FIELDS:
             res.values[f], res.methods[f] = None, "conflict"
             res.conflicts.append(Conflict(f, pub, min(use, key=rank)[0]))
