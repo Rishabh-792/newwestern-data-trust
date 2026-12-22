@@ -273,9 +273,10 @@ def test_golden_status_matches_quality_and_item_shows_decision(pool):
     seed(pool)
     st = persist.golden_status(pool)
     s = persist.landing_stats(pool)
-    assert len(st) == s["houses"] == 120 and {x for _, x in st} == {"ready", "decide"}
+    assert len(st) == s["houses"] == 120 and {x for _, x in st} == {"ready", "decide", "incomplete"}
     ready = sum(x == "ready" for _, x in st)
     assert s["ready"] == ready  # the bar's count query and the grid's list agree
+    assert s["decide"] == sum(x == "decide" for _, x in st) == len({r["house_id"] for r in q(pool, "SELECT house_id FROM review_items WHERE status = %s AND house_id IS NOT NULL", "open")})
     assert s["quality_pct"] == round(100 * ready / (s["houses"] + s["quarantined"]), 1)
     assert [x for _, x in st] == sorted((x for _, x in st), reverse=True)  # ready first
     [item] = price_items(pool)
@@ -283,4 +284,5 @@ def test_golden_status_matches_quality_and_item_shows_decision(pool):
     persist.decide(pool, item["id"], "edit", 322000, today=TODAY)
     d = persist.get_item(pool, item["id"])["decision"]
     assert float(d["value"]) == 322000 and d["actor"] == "human" and d["action"] == "edit"
-    assert dict(persist.golden_status(pool))[item["house_id"]] == "ready" or not golden(pool)[item["house_id"]]["complete"]
+    after = dict(persist.golden_status(pool))[item["house_id"]]
+    assert after == ("ready" if golden(pool)[item["house_id"]]["complete"] else "incomplete")  # decided: never "decide"

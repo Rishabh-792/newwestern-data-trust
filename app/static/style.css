@@ -3,6 +3,7 @@
   --paper: #F4F6F5; --sheet: #FFFFFF; --ink: #1D2B30; --muted: #5A6A6E; --rule: #CBD3D1;
   --ready: #2F7A58; --ready-tint: #E4F1EA;
   --decide: #B7790F; --decide-tint: #FBF3E2; --decide-ink: #7A5108; /* amber text needs to be darker for AA */
+  --incomplete: #7D8C91;
   --quarantine: #A93B3B; --quarantine-tint: #F8E8E7;
   --focus: #1F6FB2;
   --r-ctl: 6px; --r-card: 10px;
@@ -138,6 +139,7 @@ details.how ul { padding-left: 18px; }
 .parcels a:hover { outline: 2px solid var(--ink); outline-offset: 1px; }
 .p-ready { background: var(--ready); }
 .p-decide { background: var(--decide); }
+.p-incomplete { background: var(--incomplete); }
 .p-quarantine { background: var(--quarantine); }
 .bar { display: flex; height: 14px; border-radius: 3px; overflow: hidden; margin-bottom: 12px; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; margin-bottom: 8px; }

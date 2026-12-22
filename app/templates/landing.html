@@ -2,9 +2,10 @@
 {% block main %}
 {% set sm = s.summary %}
 {% set n_ready = s.ready %}
-{% set n_decide = s.houses - s.ready %}
+{% set n_decide = s.decide %}
+{% set n_missing = s.houses - s.ready - s.decide %}
 {% set total = s.houses + s.quarantined %}
-{% set summary = s.quality_pct ~ "% ready: " ~ n_ready ~ " ready, " ~ n_decide ~ " need a decision, " ~ s.quarantined ~ " quarantined" %}
+{% set summary = s.quality_pct ~ "% ready: " ~ n_ready ~ " ready, " ~ n_decide ~ " need a decision, " ~ n_missing ~ " missing data, " ~ s.quarantined ~ " quarantined" %}
 
 {% if error %}<p class="alert" role="alert"><strong>That file was not imported.</strong> {{ error }}</p>{% endif %}
 
@@ -19,13 +20,14 @@
   </div>
   {% elif total %}
   <div class="bar" role="img" aria-label="{{ summary }}">
-    <span class="p-ready" style="width: {{ 100 * n_ready / total }}%"></span><span class="p-decide" style="width: {{ 100 * n_decide / total }}%"></span><span class="p-quarantine" style="width: {{ 100 * s.quarantined / total }}%"></span>
+    <span class="p-ready" style="width: {{ 100 * n_ready / total }}%"></span><span class="p-incomplete" style="width: {{ 100 * n_missing / total }}%"></span><span class="p-decide" style="width: {{ 100 * n_decide / total }}%"></span><span class="p-quarantine" style="width: {{ 100 * s.quarantined / total }}%"></span>
   </div>
   {% endif %}
   <p class="legend"><span><i class="key p-ready"></i>Ready {{ n_ready }}</span>
+    <span><i class="key p-incomplete"></i>Missing data {{ n_missing }}</span>
     <span><i class="key p-decide"></i>Needs a decision {{ n_decide }}</span>
     <span><i class="key p-quarantine"></i>Quarantined {{ s.quarantined }}</span></p>
-  <p class="note">Data quality counts a house as ready when it is valid, complete and has no open decision. Quarantined rows could not become a house.</p>
+  <p class="note">Data quality counts a house as ready when it is valid, complete and has no open decision. Missing data means a required field is blank in every source. Quarantined rows could not become a house.</p>
   {% if sm %}
   <p class="lede">The latest import had {{ sm.rows }} rows. They became {{ s.houses }} distinct houses:
     {{ sm.problems.duplicate_rows.before }} duplicate rows merged, {{ s.quarantined }} quarantined.

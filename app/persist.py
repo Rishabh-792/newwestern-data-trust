@@ -392,12 +392,16 @@ def _cell(v):
     return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v  # CSV formula injection
 
 
+# one status per golden house: an open review item wins, then missing fields, else ready
+_STATUS = ("SELECT house_id, CASE WHEN EXISTS (SELECT 1 FROM review_items i WHERE i.house_id = g.house_id AND "
+           "i.status = 'open') THEN 'decide' WHEN complete THEN 'ready' ELSE 'incomplete' END AS s FROM golden g")
+
+
 def landing_stats(pool) -> dict:
     with pool.connection() as c:
         imports = c.execute("SELECT id, filename, active, created_at, summary FROM batches ORDER BY id DESC").fetchall()
-        houses = c.execute("SELECT count(*) AS n, count(*) FILTER (WHERE complete AND NOT EXISTS ("
-                           "SELECT 1 FROM review_items i WHERE i.house_id = g.house_id AND i.status = 'open')) AS good "
-                           "FROM golden g").fetchone()
+        houses = c.execute("SELECT count(*) AS n, count(*) FILTER (WHERE s = 'ready') AS good, "
+                           f"count(*) FILTER (WHERE s = 'decide') AS decide FROM ({_STATUS}) t").fetchone()
         open_items = c.execute("SELECT count(*) AS n FROM review_items WHERE status = 'open'").fetchone()["n"]
         # AI unsure = the review thread ran and left no usable suggestion (parse error, exception, budget, verify)
         ai_unsure = c.execute("SELECT count(*) AS n FROM review_items WHERE status <> 'superseded' AND thread_id "
@@ -409,17 +413,15 @@ def landing_stats(pool) -> dict:
     summary = active[0]["summary"] if active else {}
     return {"summary": summary, "sources": summary.get("sources", {}), "houses": houses["n"],
             "quarantined": quarantined, "quality_pct": round(100 * houses["good"] / total, 1) if total else 0.0,
-            "open_items": open_items, "ai_unsure": ai_unsure, "imports": imports, "ready": houses["good"]}
+            "open_items": open_items, "ai_unsure": ai_unsure, "imports": imports, "ready": houses["good"],
+            "decide": houses["decide"]}
 
 
 def golden_status(pool) -> list[tuple[str, str]]:
-    """(house_id, "ready" | "decide") per golden house, ready first; "ready" is landing_stats' good house."""
+    """(house_id, "ready" | "incomplete" | "decide") per golden house, in that order; same rule as landing_stats."""
     # only called while the landing grid is drawn (GRID_MAX cells); past that the bar uses landing_stats' counts
     with pool.connection() as c:
-        return [(r["house_id"], r["s"]) for r in c.execute(
-            "SELECT house_id, CASE WHEN complete AND NOT EXISTS (SELECT 1 FROM review_items i WHERE "
-            "i.house_id = g.house_id AND i.status = 'open') THEN 'ready' ELSE 'decide' END AS s "
-            "FROM golden g ORDER BY s DESC, house_id")]
+        return [(r["house_id"], r["s"]) for r in c.execute(_STATUS + " ORDER BY s DESC, house_id")]
 
 
 def item_ids(pool, house_id: str | None = None, page: int | None = None) -> list[int]:

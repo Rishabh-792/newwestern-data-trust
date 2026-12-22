@@ -286,7 +286,8 @@ def test_parcel_grid_is_one_image_without_tab_stops(pool, client):
 
     s = landing_stats(pool)
     page = client.get("/").text
-    label = f'role="img" aria-label="{s["quality_pct"]}% ready: {s["ready"]} ready, {s["houses"] - s["ready"]} need a decision'
+    label = (f'role="img" aria-label="{s["quality_pct"]}% ready: {s["ready"]} ready, {s["decide"]} need a decision, '
+             f'{s["houses"] - s["ready"] - s["decide"]} missing data, {s["quarantined"]} quarantined"')
     assert label in page
     assert page.count('tabindex="-1"') == s["houses"] == page.count('<a href="/houses/')
 
