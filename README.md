@@ -4,7 +4,7 @@ For a data manager who gets messy property CSVs from several sources: it cleans 
 
 **Live URL:** https://data-trust.onrender.com (Render free tier: the first visit after idle can take up to a minute)
 **Track:** 3, Messy Property Data
-**Video walkthrough:** Link added at submission
+**Video walkthrough:** https://youtu.be/CZl58LGtdnM (4:55)
 **Repo:** https://github.com/Rishabh-792/newwestern-data-trust
 
 There is no demo login. The app is open, by design.

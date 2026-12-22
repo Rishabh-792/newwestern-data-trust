@@ -5,6 +5,7 @@
 - Claude Code (Opus 5.5 as controller, Sonnet and Opus subagents) for building. Skills and plugins: superpowers (subagent-driven development, git worktrees, per-task review), the ponytail minimal-code mode, the security-guidance plugin, frontend-design for the responsive redesign, the Chrome DevTools MCP for live browser checks, and the Neon CLI.
 - In the product: Gemini (primary) and Grok through LangChain, to suggest answers for review items.
 - LangSmith for tracing the in-product AI calls.
+- For the video, Claude Code recorded the live site through the Chrome DevTools MCP, cut the dead time with ffmpeg and drafted a timed script. I recorded the voiceover. It then lined my audio up with the video, and checked it with a local Whisper transcription, which caught three slips of mine that it cut out (for example "one bug still remains", when that bug was fixed).
 
 ## Three prompts that mattered
 
@@ -29,7 +30,7 @@ More examples are in [docs/build-notes.md](docs/build-notes.md).
 - A security review plus a code review found the CPU denial of service, the uncapped POST bodies and the scorecard race.
 - A seed snapshot test pins every count in the cleaning summary, so any rule change shows as a diff. The Jaro-Winkler prefilter matched the exact function on about 600,000 random pairs.
 - A live Gemini call on the 4347 Ash Ave price conflict returned one of the real candidates, and `verify()` accepted it. It picked 341,000, and the clean file says 322,000, so the human overrode it. The scorecard shows AI 0/1 on that single sample.
-- Browser checks of the deployed app at 375 px width and the htmx swaps.
+- Browser checks of the deployed app at 320, 390, 768 and 1440 px wide, and of the htmx swaps.
 
 ## What I did without AI
 
@@ -38,7 +39,7 @@ More examples are in [docs/build-notes.md](docs/build-notes.md).
 - The seed analysis: counting sources, ZIP forms, date formats and placeholder values in the CSV.
 - Which review findings to accept, reject or defer.
 - Account setup and keys (Neon, Render, GitHub, LangSmith, the AI providers) and the choice to pay for nothing.
-- The deploy, the cold-URL phone check and the walkthrough video.
+- The deploy, the cold-URL phone check and the voiceover for the walkthrough video.
 
 I would not trust AI to decide what counts as a duplicate house, which source to believe, or what to spend. It also writes tests and code in one pass unless told to show RED.
 
