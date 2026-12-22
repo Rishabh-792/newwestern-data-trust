@@ -86,6 +86,22 @@ def fix_zip(zip_raw, state, city_zips, sibling_zips):
     if re.fullmatch(r"\d{4}", z):
         if (state or "").upper() in LEADING_ZERO_STATES:
             return "0" + z, "padded"
+        sib = [c for c in sibling_zips if c.startswith(z)]
+        city = [c for c in city_zips if c.startswith(z)]
+        if len(sib) == 1:
+            return sib[0], "filled_sibling"
+        if len(city) == 1:
+            return city[0], "filled_city"
+        if sib or city:
+            return None, "ambiguous"
+    return None, "missing"
+    if re.fullmatch(r"\d{5}-\d{4}", z):
+        return z[:5], "plus4"
+    if re.fullmatch(r"\d{5}", z):
+        return z, "ok"
+    if re.fullmatch(r"\d{4}", z):
+        if (state or "").upper() in LEADING_ZERO_STATES:
+            return "0" + z, "padded"
         for zs, status in ((sibling_zips, "filled_sibling"), (city_zips, "filled_city")):
             m = [c for c in zs if c.startswith(z)]
             if len(m) == 1:
