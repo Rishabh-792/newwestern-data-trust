@@ -87,6 +87,29 @@
 </section>
 
 <section>
+  <h2>Cached provider runs</h2>
+  <p class="meta">How computed: messy synthetic houses with known answers are cleaned in memory (nothing here touches your data); "seen" families are the distortions the rules were built for, "held-out" ones they were not. Counts are rows.</p>
+  {% if runs %}
+  <table class="stack">
+    <thead><tr><th>Provider</th><th>When</th><th>Seed</th><th>Mode</th><th>Seen fixed right</th><th>Fixed wrong</th><th>Flagged</th><th>Let through</th><th>Held-out let through</th></tr></thead>
+    <tbody>
+    {% for r in runs %}{% set sn = r.results.seen %}
+      <tr><td data-label="Provider">{{ r.provider }}</td><td data-label="When">{{ r.created_at.strftime("%b %d %H:%M") }}</td>
+        <td data-label="Seed">{{ r.seed }}</td><td data-label="Mode">{{ "protected" if r.protected else "unprotected" }}</td>
+        <td data-label="Seen fixed right">{{ sn.fixed_right }}</td><td data-label="Fixed wrong">{{ sn.fixed_wrong }}</td>
+        <td data-label="Flagged">{{ sn.flagged }}</td><td data-label="Let through">{{ sn.let_through }}</td>
+        <td data-label="Held-out let through">{{ r.results.held_out.let_through }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}<p>No runs cached yet.</p>{% endif %}
+  <form method="post" action="/scorecard/run">
+    <select name="provider" aria-label="Provider">{% for p in providers %}<option>{{ p }}</option>{% endfor %}</select>
+    <button class="secondary">Run one seed</button>
+  </form>
+</section>
+
+<section>
   <h2>Imports</h2>
   <table class="stack">
     <thead><tr><th>File</th><th>When</th><th>Rows</th><th>Status</th><th></th></tr></thead>
