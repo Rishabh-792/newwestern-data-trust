@@ -1,3 +1,4 @@
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 
@@ -14,7 +15,7 @@ BAD = Suggestion(action="pick_value", value=999, explanation="invented", confide
 class Fakes:
     def __init__(self, suggestions):
         self.suggestions = list(suggestions)
-        self.saved, self.calls, self.decided = [], [], set()
+        self.saved, self.calls, self.decided, self.examples = [], [], set(), []
 
     def load_item(self, item_id):
         return {**ITEM, "id": item_id}
@@ -24,21 +25,39 @@ class Fakes:
 
     def suggest_fn(self, provider, item, examples, pool):
         self.calls.append(provider)
-        return self.suggestions.pop(0)
+        self.examples.append(examples)
+        s = self.suggestions.pop(0)
+        if isinstance(s, Exception):
+            raise s
+        return s
 
     def decide(self, item_id, action, value, actor):  # idempotent like persist.decide
+        if value == "bad":
+            raise ValueError("value must be a non-negative number")
         first = item_id not in self.decided
         self.decided.add(item_id)
         self.calls.append(("decide", item_id, action, value, actor, first))
         return first
 
 
-def make(suggestions):
+def make(suggestions, store=None, **kw):
     f = Fakes(suggestions)
-    g = rg.build_graph(InMemorySaver(), InMemoryStore(), lambda i: "gemini", None,
+    g = rg.build_graph(InMemorySaver(), store or InMemoryStore(), lambda i: "gemini", None,
                        load_item=f.load_item, save_suggestion=f.save_suggestion,
-                       decide_fn=f.decide, suggest_fn=f.suggest_fn)
+                       decide_fn=f.decide, suggest_fn=f.suggest_fn, **kw)
     return g, f
+
+
+def start(g, f, item_id=7):
+    rg.start_review(g, item_id, f.load_item)
+
+
+def resume(g, f, action, value, item_id=7):
+    rg.resume_review(g, item_id, action, value, f.load_item, f.decide)
+
+
+def steps(g, f, item_id=7):
+    return [s["node"] for s in rg.timeline(g, item_id, f.load_item)]
 
 
 def cfg(item_id=7):
@@ -47,50 +66,50 @@ def cfg(item_id=7):
 
 def test_runs_to_interrupt_with_suggestion():
     g, f = make([GOOD])
-    rg.start_review(g, 7)
+    start(g, f)
     st = g.get_state(cfg())
     assert st.next == ("human",)
     assert st.values["suggestion"]["value"] == 510000
     assert f.saved == [(7, st.values["suggestion"], "1:2:7")]
-    assert [s["node"] for s in rg.timeline(g, 7)] == ["gather", "suggest", "verify"]
+    assert steps(g, f) == ["gather", "suggest", "verify"]
 
 
 def test_verify_failure_retries_once_then_unsure():
     g, f = make([BAD, BAD])
-    rg.start_review(g, 7)
+    start(g, f)
     st = g.get_state(cfg())
     assert st.next == ("human",)
     assert st.values["suggestion"] is None
-    assert [s["node"] for s in rg.timeline(g, 7)] == [
+    assert steps(g, f) == [
         "gather", "suggest", "verify", "suggest", "verify", "unsure"]
     assert f.saved[-1] == (7, None, "1:2:7")  # unverified suggestion is not left on the item
 
 
 def test_resume_applies_decision_via_decide():
     g, f = make([GOOD])
-    rg.start_review(g, 7)
-    rg.resume_review(g, 7, "pick_value", 510000)
+    start(g, f)
+    resume(g, f, "pick_value", 510000)
     assert ("decide", 7, "pick_value", 510000, "human", True) in f.calls
     st = g.get_state(cfg())
     assert st.next == ()
     assert st.values["decision"] == {"action": "pick_value", "value": 510000}
-    assert rg.timeline(g, 7)[-1]["node"] == "apply"
+    assert steps(g, f)[-1] == "apply"
 
 
 def test_resume_twice_one_decision():
     g, f = make([GOOD])
-    rg.start_review(g, 7)
-    rg.resume_review(g, 7, "pick_value", 510000)
-    rg.resume_review(g, 7, "pick_value", 510000)
+    start(g, f)
+    resume(g, f, "pick_value", 510000)
+    resume(g, f, "pick_value", 510000)
     decides = [c for c in f.calls if c[0] == "decide"]
     assert [c[-1] for c in decides] == [True, False]  # second falls back to decide, which no-ops
-    assert [s["node"] for s in rg.timeline(g, 7)].count("apply") == 1
+    assert steps(g, f).count("apply") == 1
 
 
 def test_start_review_is_noop_when_thread_exists():
     g, f = make([GOOD, GOOD])
-    rg.start_review(g, 7)
-    rg.start_review(g, 7)
+    start(g, f)
+    start(g, f)
     assert f.calls == ["gemini"]
     assert len(f.saved) == 1
 
@@ -98,7 +117,85 @@ def test_start_review_is_noop_when_thread_exists():
 def test_start_pending_skips_failures():
     g, f = make([GOOD, GOOD])
     load = f.load_item
-    g.load_item = lambda i: (_ for _ in ()).throw(RuntimeError("gone")) if i == 99 else load(i)
-    rg.start_pending(g, [99, 7, 8])
+    rg.start_pending(g, [99, 7, 8], lambda i: (_ for _ in ()).throw(RuntimeError("gone")) if i == 99 else load(i))
     assert g.get_state(cfg(7)).next == ("human",)
     assert g.get_state(cfg(8)).next == ("human",)
+
+
+def test_start_review_retries_stuck_thread():
+    g, f = make([RuntimeError("provider crashed mid-run"), GOOD])
+    with pytest.raises(RuntimeError):
+        start(g, f)
+    assert g.get_state(cfg()).next == ("suggest",)  # values saved, run never reached human
+    start(g, f)
+    assert g.get_state(cfg()).next == ("human",)
+    assert g.get_state(cfg()).values["suggestion"]["value"] == 510000
+
+
+def test_resume_while_not_at_human_falls_back_to_decide():
+    g, f = make([RuntimeError("crash")])
+    with pytest.raises(RuntimeError):
+        start(g, f)
+    resume(g, f, "approve", None)
+    assert ("decide", 7, "approve", None, "human", True) in f.calls
+    assert g.get_state(cfg()).next == ("suggest",)  # the graph was not driven by the resume
+
+
+def test_resume_after_failed_apply_uses_new_decision():
+    g, f = make([GOOD])
+    start(g, f)
+    with pytest.raises(ValueError):
+        resume(g, f, "edit", "bad")
+    assert g.get_state(cfg()).next == ("apply",)
+    resume(g, f, "edit", 505000)
+    st = g.get_state(cfg())
+    assert st.next == () and st.values["decision"] == {"action": "edit", "value": 505000}
+    assert ("decide", 7, "edit", 505000, "human", True) in f.calls
+
+
+# ---- memory (Task 12) ----
+
+def test_apply_writes_memory_upsert():
+    store = InMemoryStore()
+    g, f = make([GOOD], store)
+    start(g, f)
+    resume(g, f, "approve", None)
+    resume(g, f, "approve", None)
+    [m] = store.search(("decisions", "price"))
+    assert m.key == "7"
+    assert m.value == {"field": "price", "candidates": ITEM["candidates"], "chosen": 510000, "action": "approve"}
+
+
+def test_memory_chosen_value_per_action():
+    for action, value, chosen in [("edit", 505000, 505000), ("reject", None, 500000)]:
+        store = InMemoryStore()
+        g, f = make([GOOD], store)
+        start(g, f)
+        resume(g, f, action, value)
+        assert store.get(("decisions", "price"), "7").value["chosen"] == chosen
+
+
+def test_gather_reads_latest_three(pool):
+    from langgraph.store.postgres import PostgresStore
+
+    store = PostgresStore(pool)
+    store.setup()
+    for i in (1, 2, 3, 4):
+        store.put(("decisions", "price"), str(i), {"field": "price", "candidates": [], "chosen": i, "action": "edit"})
+    store.put(("decisions", "zip"), "5", {"field": "zip", "candidates": [], "chosen": "x", "action": "edit"})
+    g, f = make([GOOD], store)
+    start(g, f)
+    ex = g.get_state(cfg()).values["examples"]
+    assert [e["item_id"] for e in ex] == [4, 3, 2]  # newest first, own kind only
+    assert f.examples == [ex]  # handed to the model
+
+
+def test_eval_namespace_isolated():
+    store = InMemoryStore()
+    store.put(("decisions", "price"), "1", {"field": "price", "candidates": [], "chosen": 1, "action": "edit"})
+    g, f = make([GOOD], store, eval_run="r1")
+    start(g, f)
+    assert g.get_state(cfg()).values["examples"] == []  # eval starts empty: no answer-key leak
+    resume(g, f, "approve", None)
+    assert [m.key for m in store.search(("eval", "r1"))] == ["7"]
+    assert [m.key for m in store.search(("decisions", "price"))] == ["1"]
