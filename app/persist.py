@@ -3,7 +3,6 @@ import csv
 import hashlib
 import io
 import json
-import math
 import re
 from collections import defaultdict
 from dataclasses import asdict
@@ -13,8 +12,8 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
-from app.ai import CityFix, spend
-from app.normalize import learn_date_order, parse_date
+from app.ai import CityFix, _eq, spend
+from app.normalize import parse_date, parse_number
 from app.pipeline import KNOWN_CITIES, date_batch_seeds, run
 from app import reader
 from app.reader import ImportProblem, read_csv
@@ -118,8 +117,8 @@ def _import(c, filename, rows, today, ai_city):
         fixes.update(b["ai_fixes"])
     known = {r["key"]: r["house_id"] for r in c.execute("SELECT key, house_id FROM house_addresses")}
     # ai_city answers from fixes prefetched before LOCK (_ask_ai_city); it never calls a provider here
-    summary = run(rows, known, {}, today, ai_city=_city_fn(fixes, ai_city)).summary  # this import alone
-    order = learn_date_order([(r.get("listed_date") or "").strip() for r in rows])
+    res = run(rows, known, {}, today, ai_city=_city_fn(fixes, ai_city))  # this import alone
+    summary, order = res.summary, res.date_order
     bid = c.execute("INSERT INTO batches (filename, row_hash_set, summary, date_order, ai_fixes) "
                     "VALUES (%s, %s, %s, %s, %s) RETURNING id",
                     (filename, hash_set, Jsonb(_j(summary)), Jsonb(order), Jsonb(fixes))).fetchone()["id"]
@@ -252,7 +251,7 @@ def decide(pool, item_id: int, action: str, value=None, actor: str = "human", to
         else:
             # AI never writes a value outside the candidates: an unmatched suggestion falls back to the baseline
             s = sug.get("value") if sug else None
-            v = {"approve": s if any(_same(s, o) for o in _options(p)) else p.get("baseline"),
+            v = {"approve": s if s is not None and any(o is not None and _eq(s, o) for o in _options(p)) else p.get("baseline"),
                  "reject": p.get("baseline"), "edit": value}[action]
             if kind == "date_batch" and v not in ("dmy", "mdy"):
                 return False  # nothing to apply: the item stays open
@@ -276,15 +275,6 @@ def _options(p: dict) -> list:
     return [c["value"] for c in p.get("candidates", [])] + p.get("options", [])
 
 
-def _same(a, b) -> bool:
-    if a is None or b is None:
-        return False
-    try:
-        return float(a) == float(b)
-    except (TypeError, ValueError):
-        return str(a) == str(b)
-
-
 def _check(kind, v):
     """Trust boundary: edit values arrive from a form."""
     if v is None:
@@ -297,8 +287,8 @@ def _check(kind, v):
         if v not in ("dmy", "mdy"):
             raise ValueError("date order must be dmy or mdy")
         return v
-    f = float(str(v).replace(",", "").replace("$", "").strip())
-    if not math.isfinite(f) or f < 0:
+    f = parse_number(str(v))
+    if f is None or f < 0:
         raise ValueError("value must be a non-negative number")
     return f
 

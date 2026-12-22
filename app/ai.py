@@ -14,7 +14,6 @@ class ProviderSpec:
     key_env: str
     model: str  # init_chat_model "provider:model" string
     init_kwargs: dict = field(default_factory=dict)
-    label: str = ""
 
 
 # Model ids verified 2026-12-21 against ai.google.dev / docs.x.ai (via context7).
@@ -25,7 +24,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
     "anthropic": ProviderSpec("ANTHROPIC_API_KEY", "anthropic:claude-haiku-4-5"),
     "huggingface": ProviderSpec(
         "HF_TOKEN", "openai:meta-llama/Llama-3.1-8B-Instruct",
-        {"base_url": "https://router.huggingface.co/v1"}, "experimental"),
+        {"base_url": "https://router.huggingface.co/v1"}),
 }
 
 _SEM = threading.Semaphore(3)  # global provider-call concurrency cap
@@ -50,7 +49,7 @@ class Suggestion(BaseModel):
 
 
 @dataclass
-class CityFix:  # Task 5 imports this
+class CityFix:
     city: str | None
     confidence: str
     reason: str
@@ -88,13 +87,6 @@ def _call(provider: str, schema: type[BaseModel], user: str):
     return out["parsed"]
 
 
-def budget_ok(pool) -> bool:
-    limit = int(os.environ.get("AI_DAILY_CALL_BUDGET", "300"))
-    with pool.connection() as conn:
-        row = conn.execute("SELECT count FROM ai_calls WHERE day = current_date").fetchone()
-    return (row["count"] if row else 0) < limit
-
-
 def spend(pool) -> bool:
     """Atomically take one call from today's budget; False when over budget."""
     limit = int(os.environ.get("AI_DAILY_CALL_BUDGET", "300"))
@@ -107,6 +99,8 @@ def spend(pool) -> bool:
 
 
 def suggest(provider: str, item: dict, examples: list[dict], pool=None) -> Suggestion | None:
+    if provider == "none":
+        return None
     if pool is not None:
         try:
             if not spend(pool):

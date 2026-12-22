@@ -44,10 +44,6 @@ def provider_choice(request: Request, choice: str | None = None) -> str:
     return next((p for p in (choice, request.cookies.get("provider")) if p in ok), default_provider())
 
 
-def _suggest(provider, item, examples, pool):
-    return None if provider == "none" else ai.suggest(provider, item, examples, pool)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     p = app.state.pool = get_pool()
@@ -59,7 +55,7 @@ async def lifespan(app: FastAPI):
     app.state.load, app.state.decide = partial(persist.get_item, p), partial(persist.decide, p)
     app.state.graph = rg.build_graph(
         saver, store, lambda i: PROVIDER.get(i) or default_provider(), p, load_item=app.state.load,
-        save_suggestion=partial(persist.save_suggestion, p), decide_fn=app.state.decide, suggest_fn=_suggest)
+        save_suggestion=partial(persist.save_suggestion, p), decide_fn=app.state.decide)
     with p.connection() as c:  # first boot only: a full rollback leaves batches, so decisions survive restarts
         first_boot = not c.execute("SELECT EXISTS (SELECT 1 FROM batches) AS x").fetchone()["x"]
     if first_boot:  # seed pre-imported; threads start when cards poll

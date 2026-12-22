@@ -1,6 +1,7 @@
 """Seed-truth scorecard (spec 6.7): cleaner vs the 30 clean houses and vs dumb baselines. Pure, no I/O."""
 from itertools import combinations
 
+from app.ai import _eq
 from app.dedupe import PRECEDENCE, house_key
 from app.normalize import address_key, canonical_city, canonical_source, parse_number
 from app.pipeline import KNOWN_CITIES
@@ -20,10 +21,7 @@ def _same(f: str, got, want) -> bool:
     if got is None or want is None:
         return False
     if f in NUMERIC_FIELDS:  # zip/city are strings: "2134" must not equal "02134"
-        try:
-            return float(got) == float(want)
-        except (TypeError, ValueError):
-            return False
+        return _eq(got, want)
     return str(got).strip() == str(want).strip()
 
 
