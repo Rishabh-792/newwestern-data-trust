@@ -122,7 +122,8 @@ def run(rows: list[dict], known: dict[str, str], decisions: dict[tuple[str, str]
                   for w in ratio_checks(r.fields["list_price"], r.fields["arv_estimate"], r.fields["sqft"])]
         r.issues += [FieldIssue(f, "suspicious", r.fields[f], None, w, r.idx) for f, w in flags]
 
-    row_house, near = assign_houses(norm, known, new_id)
+    dd = {}
+    row_house, near = assign_houses(norm, known, new_id, dd)
     by_house = defaultdict(list)
     for r in norm:
         by_house[row_house[r.idx]].append(r)
@@ -175,7 +176,7 @@ def run(rows: list[dict], known: dict[str, str], decisions: dict[tuple[str, str]
 
     issues = [i for r in norm for i in r.issues]
     return Result(houses, row_house, issues, seeds, quarantined, order,
-                  _summary(rows, norm, by_house, houses, issues, seeds, bad_zip_rows),
+                  _summary(rows, norm, by_house, houses, issues, seeds, bad_zip_rows) | ({"fuzzy_skipped": dd["fuzzy_skipped"]} if dd["fuzzy_skipped"] else {}),  # key only when >0
                   {r.idx: house_key(r.state, r.city, r.key) for r in norm})
 
 
