@@ -5,6 +5,10 @@
 {% set sug = it.ai_suggestion %}
 {% set open = it.status == "open" %}
 {% set dec = it.decision %}
+{# on a house page (or an htmx swap from one) the card sits under its "Review items" h2 and already links home #}
+{% set page = request.headers.get("hx-current-url") or request.url.path %}
+{% set on_house = ("/houses/" ~ it.house_id) in page if it.house_id else false %}
+{% set hl = "h3" if "/houses/" in page else "h2" %}
 {% macro decide(id, action, value=none) -%}
 <form method="post" action="/items/{{ id }}/decide" hx-post="/items/{{ id }}/decide" hx-target="#item-{{ id }}" hx-swap="outerHTML">
   <input type="hidden" name="action" value="{{ action }}">{% if value is not none %}<input type="hidden" name="value" value="{{ value }}">{% endif %}
@@ -13,9 +17,9 @@
 <article class="card is-{{ it.status }}" id="item-{{ it.id }}" aria-labelledby="item-{{ it.id }}-h"{% if it.thinking %}
          hx-get="/items/{{ it.id }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   <header class="card-head">
-    <h2 id="item-{{ it.id }}-h">{{ it.address or ("Whole import" if not it.house_id else it.house_id) }}</h2>
+    <{{ hl }} id="item-{{ it.id }}-h">{{ it.address or ("Whole import" if not it.house_id else it.house_id) }}</{{ hl }}>
     <span class="chip{{ " decide" if open }}">{{ kinds.get(it.kind, it.kind) }}</span>
-    {% if it.house_id and request.url.path != "/houses/" ~ it.house_id %}<a href="/houses/{{ it.house_id }}" class="card-link" aria-label="History of {{ it.address or it.house_id }}">History</a>{% endif %}
+    {% if it.house_id and not on_house %}<a href="/houses/{{ it.house_id }}" class="card-link" aria-label="History of {{ it.address or it.house_id }}">History</a>{% endif %}
   </header>
   {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
 

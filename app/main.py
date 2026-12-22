@@ -21,6 +21,7 @@ from app.scorecard import row_key, score_against_truth
 
 HERE = Path(__file__).parent
 MAX_UPLOAD = 5 * 1024 * 1024
+GRID_MAX = 2000  # landing parcel grid cells; above this a bar from counts, without listing every house
 BODY_CAP = MAX_UPLOAD + 64 * 1024  # multipart boundaries and headers ride on top of the file
 POST_CAP = 64 * 1024  # every POST except /import
 TOO_BIG = "File is larger than 5 MB. Split it and upload the parts."
@@ -162,9 +163,10 @@ def scorecard() -> dict | None:
 def landing(request: Request, error: str | None = None, status: int = 200):
     s = persist.landing_stats(pool())
     src = s["sources"]
+    grid = 0 < s["houses"] + s["quarantined"] <= GRID_MAX
     worst = max(src, key=lambda k: src[k]["fixed_share"] + src[k]["rejected_share"], default=None)
     return templates.TemplateResponse(request, "landing.html", {
-        "s": s, "worst": worst, "card": scorecard(), "error": error, "parcels": persist.golden_status(pool()),
+        "s": s, "worst": worst, "card": scorecard(), "error": error, "parcels": persist.golden_status(pool()) if grid else None,
         "open_count": s["open_items"],
         "runs": evalrun.latest_runs(pool()), "providers": ai.available_providers() + ["none"],
         "provider": provider_choice(request)}, status_code=status)

@@ -1,23 +1,24 @@
 {% extends "base.html" %}
 {% block main %}
 {% set sm = s.summary %}
-{% set n_ready = parcels | selectattr("1", "eq", "ready") | list | length %}
-{% set n_decide = parcels | length - n_ready %}
-{% set total = parcels | length + s.quarantined %}
+{% set n_ready = s.ready %}
+{% set n_decide = s.houses - s.ready %}
+{% set total = s.houses + s.quarantined %}
+{% set summary = s.quality_pct ~ "% ready: " ~ n_ready ~ " ready, " ~ n_decide ~ " need a decision, " ~ s.quarantined ~ " quarantined" %}
 
 {% if error %}<p class="alert" role="alert"><strong>That file was not imported.</strong> {{ error }}</p>{% endif %}
 
 <div class="landing">
 <section class="hero" aria-labelledby="quality">
   <h1 id="quality" class="headline"><span class="figure">{{ s.quality_pct }}%</span> of houses are ready to use</h1>
-  {% if total and total <= 2000 %}
-  <ul class="parcels" aria-label="Every house, one square each">
-    {% for h, st in parcels %}<li><a href="/houses/{{ h }}" class="p-{{ st }}"
-      aria-label="House {{ h }}: {{ 'ready' if st == 'ready' else 'needs a decision' }}"></a></li>{% endfor %}
-    {% for _ in range(s.quarantined) %}<li><span class="p-quarantine" role="img" aria-label="Quarantined row"></span></li>{% endfor %}
-  </ul>
+  {% if parcels is not none %}
+  {# a picture for pointer users; keyboard and screen readers get the summary (the CSV export lists every house) #}
+  <div class="parcels" role="img" aria-label="{{ summary }}">
+    {%- for h, st in parcels %}<a href="/houses/{{ h }}" class="p-{{ st }}" tabindex="-1" title="House {{ h }}"></a>{% endfor %}
+    {%- for _ in range(s.quarantined) %}<span class="p-quarantine"></span>{% endfor -%}
+  </div>
   {% elif total %}
-  <div class="bar" role="img" aria-label="{{ n_ready }} ready, {{ n_decide }} need a decision, {{ s.quarantined }} quarantined">
+  <div class="bar" role="img" aria-label="{{ summary }}">
     <span class="p-ready" style="width: {{ 100 * n_ready / total }}%"></span><span class="p-decide" style="width: {{ 100 * n_decide / total }}%"></span><span class="p-quarantine" style="width: {{ 100 * s.quarantined / total }}%"></span>
   </div>
   {% endif %}

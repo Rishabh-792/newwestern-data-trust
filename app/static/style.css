@@ -9,7 +9,7 @@
   --pad: clamp(16px, 4vw, 40px);
 }
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: 72px; } /* clears the sticky queue bar */
 body {
   margin: 0; background: var(--paper); color: var(--ink);
   font: 400 16px/1.5 "Public Sans", system-ui, sans-serif; font-variant-numeric: tabular-nums;
@@ -131,13 +131,11 @@ details.how ul { padding-left: 18px; }
   display: block; font-size: clamp(48px, 11vw, 64px); font-weight: 800; letter-spacing: -.03em; line-height: 1; color: var(--ready);
 }
 /* the parcel grid: one square per house */
-.parcels { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(11px, 1fr)); gap: 2px; max-width: 760px; }
-.parcels li { display: block; }
+.parcels { margin: 0 0 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(11px, 1fr)); gap: 2px; max-width: 760px; }
 @media (min-width: 768px) { .parcels { grid-template-columns: repeat(auto-fill, minmax(15px, 1fr)); } }
 .parcels a, .parcels span { display: block; aspect-ratio: 1; border-radius: 2px; }
 .key { display: block; width: 10px; height: 10px; border-radius: 2px; }
 .parcels a:hover { outline: 2px solid var(--ink); outline-offset: 1px; }
-.parcels a:focus-visible { outline-width: 2px; outline-offset: 1px; }
 .p-ready { background: var(--ready); }
 .p-decide { background: var(--decide); }
 .p-quarantine { background: var(--quarantine); }
@@ -204,7 +202,7 @@ tr.worst .chip { margin-left: 4px; background: var(--sheet); }
 .card.is-decided { border-left-color: var(--ready); }
 .card.is-superseded { border-left-color: var(--rule); }
 .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.card-head h2 { font-size: 19px; font-weight: 600; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.card-head :is(h2, h3) { font-size: 19px; font-weight: 600; margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .card-link { margin-left: auto; display: inline-flex; align-items: center; min-height: 44px; font-size: 15px; }
 .card p { overflow-wrap: anywhere; }
 .card > p:not(.note):not(.alert) { margin-top: 12px; }
@@ -227,7 +225,7 @@ button.tile:hover { border-color: var(--ink); background: #FAFBFB; }
 .ai { background: var(--paper); border-radius: var(--r-ctl); padding: 12px 14px; margin: 12px 0; }
 .ai p { margin: 0; }
 .ai-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 15px; }
-.ai-why { color: var(--muted); font-size: 14px; margin-top: 6px !important; max-width: 72ch; }
+.ai .ai-why { color: var(--muted); font-size: 14px; margin-top: 6px; max-width: 72ch; }
 .ai .note { margin-top: 8px; }
 .spinner {
   width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--rule); border-top-color: var(--ink);

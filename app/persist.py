@@ -379,12 +379,12 @@ def landing_stats(pool) -> dict:
     summary = active[0]["summary"] if active else {}
     return {"summary": summary, "sources": summary.get("sources", {}), "houses": houses["n"],
             "quarantined": quarantined, "quality_pct": round(100 * houses["good"] / total, 1) if total else 0.0,
-            "open_items": open_items, "ai_unsure": ai_unsure, "imports": imports}
+            "open_items": open_items, "ai_unsure": ai_unsure, "imports": imports, "ready": houses["good"]}
 
 
 def golden_status(pool) -> list[tuple[str, str]]:
     """(house_id, "ready" | "decide") per golden house, ready first; "ready" is landing_stats' good house."""
-    # ponytail: every house in one list; the landing page falls back to a bar past ~2,000
+    # only called while the landing grid is drawn (GRID_MAX cells); past that the bar uses landing_stats' counts
     with pool.connection() as c:
         return [(r["house_id"], r["s"]) for r in c.execute(
             "SELECT house_id, CASE WHEN complete AND NOT EXISTS (SELECT 1 FROM review_items i WHERE "

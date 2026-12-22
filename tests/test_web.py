@@ -279,3 +279,32 @@ def test_cross_origin_post_forbidden(pool, client):
     assert _count(pool, "batches") == before  # nothing reset
     r = client.post("/reset", headers={"Origin": "http://testserver"}, follow_redirects=False)
     assert r.status_code == 303
+
+
+def test_parcel_grid_is_one_image_without_tab_stops(pool, client):
+    from app.persist import landing_stats
+
+    s = landing_stats(pool)
+    page = client.get("/").text
+    label = f'role="img" aria-label="{s["quality_pct"]}% ready: {s["ready"]} ready, {s["houses"] - s["ready"]} need a decision'
+    assert label in page
+    assert page.count('tabindex="-1"') == s["houses"] == page.count('<a href="/houses/')
+
+
+def test_large_import_draws_bar_without_listing_houses(pool, client, monkeypatch):
+    from app import main, persist
+
+    monkeypatch.setattr(main, "GRID_MAX", 10)
+    monkeypatch.setattr(persist, "golden_status", lambda p: pytest.fail("listed every house above the cutoff"))
+    page = client.get("/").text
+    assert 'class="bar" role="img"' in page and 'class="parcels"' not in page
+
+
+def test_house_page_card_heading_sits_under_review_items(pool, client):
+    it = _price_item(pool)
+    page = client.get(f"/houses/{it['house_id']}").text
+    assert f'<h3 id="item-{it["id"]}-h">' in page and 'class="card-link"' not in page
+    swap = client.post(f"/items/{it['id']}/comment", data={"body": "ok"},
+                       headers={**HX, "HX-Current-URL": f"http://testserver/houses/{it['house_id']}"}).text
+    assert f'<h3 id="item-{it["id"]}-h">' in swap and 'class="card-link"' not in swap
+    assert f'<h2 id="item-{it["id"]}-h">' in client.get("/queue").text
