@@ -34,6 +34,7 @@ class HouseResult:
     sources: dict = field(default_factory=dict)
     conflicts: list = field(default_factory=list)
     complete: bool = True
+    ai_corrected: bool = False
 
 
 def fingerprint(candidates) -> str:
