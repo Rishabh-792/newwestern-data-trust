@@ -38,6 +38,7 @@ class NearDup:
     row_a: int
     row_b: int
     reason: str
+    house_b: str | None = None  # set (with row_b=None) when the match is a house from an earlier import
 
 
 def house_key(state: str, city: str | None, key: AddressKey) -> str:
@@ -87,21 +88,30 @@ def _near(a: str, b: str) -> bool:
 def assign_houses(rows, known, new_id: Callable[[], str]):
     """row idx -> house_id; `known` is keyed by house_key. Near-duplicate streets merge only on equal raw id."""
     known = dict(known)
-    seen: list[NormRow] = []  # ponytail: linear scan per row, block index if imports reach 100k rows
+    seen: list[NormRow] = []  # ponytail: linear scans per row, block index if imports reach 100k rows
     out: dict[int, str] = {}
     near: list[NearDup] = []
     for r in rows:
         hk = house_key(r.state, r.city, r.key)
         if hk not in known:
+            block = (r.state.upper(), (r.city or "").lower(), r.key.number, r.key.unit or "")
+            cand: dict[str, NearDup] = {}
+            merged = None
             for o in seen:
-                if (o.state.upper(), o.city, o.key.number, o.key.unit) != (r.state.upper(), r.city, r.key.number, r.key.unit) \
+                if (o.state.upper(), (o.city or "").lower(), o.key.number, o.key.unit or "") != block \
                         or o.key.street == r.key.street or not _near(o.key.street, r.key.street):
                     continue
                 if o.raw_id == r.raw_id:
-                    known[hk] = out[o.idx]
+                    merged = out[o.idx]
                     break
-                near.append(NearDup(o.idx, r.idx, f"street '{o.key.street}' ~ '{r.key.street}', ids differ"))
-            known.setdefault(hk, new_id())
+                cand.setdefault(out[o.idx], NearDup(o.idx, r.idx, f"street '{o.key.street}' ~ '{r.key.street}', ids differ"))
+            if merged is None:
+                for k, hid in known.items():  # earlier imports: no raw id, so review only
+                    st, ci, no, street, un = k.split("|")
+                    if (st, ci, no, un) == block and street != r.key.street and hid not in cand and _near(street, r.key.street):
+                        cand[hid] = NearDup(r.idx, None, f"street '{street}' ~ '{r.key.street}', known house", hid)
+                near.extend(cand.values())
+            known[hk] = merged or new_id()
         out[r.idx] = known[hk]
         seen.append(r)
     return out, near

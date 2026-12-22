@@ -37,7 +37,7 @@ class HouseResult:
 
 
 def fingerprint(candidates) -> str:
-    vals = sorted({str(c[0]) for c in candidates})
+    vals = sorted({str(float(c[0])) if isinstance(c[0], (int, float)) else str(c[0]) for c in candidates})
     return hashlib.sha1("|".join(vals).encode()).hexdigest()
 
 
@@ -52,6 +52,10 @@ def resolve_house(rows, decisions, house_id: str = "") -> HouseResult:
         sus = {r.record_id for r in rows if any(i.kind == "suspicious" and i.field == f for i in r.issues)}
         clean = [c for c in cands if c[2] not in sus]
         use = clean or cands
+        latest: dict = {}  # a source's newer batch supersedes its older ones
+        for c in use:
+            latest[c[1]] = max(latest.get(c[1], c[3]), c[3])
+        use = [c for c in use if c[3] == latest[c[1]]]
         if not use:
             res.values[f] = None
             continue
@@ -59,7 +63,8 @@ def resolve_house(rows, decisions, house_id: str = "") -> HouseResult:
         for c in use:
             votes.setdefault(c[0], set()).add(c[1])
         total = len({c[1] for c in use})
-        win = next((v for v, s in votes.items() if len(s) * 2 > total), None)
+        top = sorted(votes.values(), key=len, reverse=True)
+        win = next((v for v, s in votes.items() if len(s) * 2 > total and (len(top) < 2 or len(top[1]) < len(s))), None)
         best = lambda v: min((c for c in use if c[0] == v), key=rank)
         if win is not None:
             res.values[f], res.sources[f] = win, best(win)[1]

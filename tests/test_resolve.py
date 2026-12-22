@@ -67,3 +67,19 @@ def test_estimates_median_and_market_latest_batch():
 
 def test_fingerprint_ignores_duplicate_values():
     assert fingerprint([(1, "a", "r"), (2, "b", "r")]) == fingerprint([(2, "a", "r"), (1, "b", "r"), (1, "c", "r")])
+
+
+def test_same_source_latest_batch_wins():
+    rows = [full(0, "county", list_price=100000), row(1, "county", 1, list_price=120000)]
+    r = resolve_house(rows, {})
+    assert r.values["list_price"] == 120000 and not r.conflicts
+
+
+def test_same_source_same_batch_two_prices_conflicts():
+    rows = [full(0, "county", list_price=100000), full(1, "county", list_price=120000)]
+    r = resolve_house(rows, {})
+    assert r.methods["list_price"] == "conflict" and r.values["list_price"] is None
+
+
+def test_fingerprint_int_float_equal():
+    assert fingerprint([(341000, "a", "r")]) == fingerprint([(341000.0, "b", "r")])

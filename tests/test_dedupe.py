@@ -48,3 +48,23 @@ def test_known_address_reuses_house_id():
     known = {house_key("TX", "Dallas", r.key): "HX"}
     h, _ = run([r], known)
     assert h[0] == "HX"
+
+
+def test_known_street_typo_emits_neardup_not_merge():
+    old = row(0, "5 Walnut St")
+    known = {house_key("TX", "Dallas", old.key): "HX"}
+    h, nd = run([row(1, "5 Walnot St", "P1")], known)
+    assert h[1] != "HX" and len(nd) == 1 and nd[0].house_b == "HX" and nd[0].row_a == 1 and nd[0].row_b is None
+
+
+def test_neardup_once_per_house_and_not_when_merged():
+    rows = [row(0, "5 Walnut St", "P1"), row(1, "5 Walnut St", "P2"), row(2, "5 Walnot St", "P3")]
+    h, nd = run(rows)
+    assert len(nd) == 1 and h[0] == h[1] != h[2]
+    h, nd = run([row(0, "5 Walnut St", "P1"), row(1, "5 Walnut Ave", "P2"), row(2, "5 Walnut St", "P1", city="dallas")])
+    assert h[0] == h[2]
+
+
+def test_city_case_insensitive_block():
+    h, nd = run([row(0, "5 Walnut St", "P1", city="Dallas"), row(1, "5 Walnot St", "P1", city="dallas")])
+    assert h[0] == h[1]
